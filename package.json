@@ -5,7 +5,8 @@
   "private": true,
   "scripts": {
     "start": "node index.js",
-    "dev": "node --watch index.js"
+    "dev": "node --watch index.js",
+    "versionar": "node scripts/versionar.js"
   },
   "keywords": [],
   "author": "",
