@@ -19,7 +19,9 @@
             id: 'financeiro', label: 'Financeiro', icon: 'credit-card', filhos: [
                 { label: 'Contas a Pagar', href: 'financeiro.html', icon: 'file-text', perm: ['fin_pagar_view', 'fin_pagar_oper', 'fin_pagar_admin'] },
                 { label: 'Conciliação de Recebíveis', href: 'conciliacao.html', icon: 'layers', perm: ['conciliacao'] },
-                { label: 'Tesouraria', href: 'tesouraria.html', icon: 'briefcase', perm: ['tesouraria_view', 'tesouraria_oper', 'tesouraria_admin'] }
+                { label: 'Tesouraria', href: 'tesouraria.html', icon: 'briefcase', perm: ['tesouraria_view', 'tesouraria_oper', 'tesouraria_admin'] },
+                // Folha: só Administrador vê o link; a página ainda pede a senha própria do módulo.
+                { label: 'Folha de Pagamento', href: 'folha.html', icon: 'lock', perm: ['folha'] }
             ]
         },
         { label: 'Configurações', href: 'settings.html', icon: 'settings', perm: ['configuracoes'] }

@@ -59,3 +59,18 @@ Por padrão o servidor sobe em `http://localhost:3000`.
 ## API
 
 Todas as rotas da API ficam sob o prefixo `/api`, por exemplo `/api/auth`, `/api/estoque`, `/api/financeiro`.
+
+## Módulo Folha de Pagamento (trancado)
+
+Conferência mensal da folha: adiantamento do dia 15 x folha processada, valor a pagar no fim do mês por funcionário, loja e empresa, e extras pagas fora da folha.
+
+O módulo tem **senha própria**, além do login normal. Instalação no servidor:
+
+1. Adicione ao `.env` um `FOLHA_SECRET` com pelo menos 32 caracteres aleatórios (veja `.env.exemple`). Opcional: `FOLHA_USUARIOS` com os IDs de `cad_user` liberados.
+2. Crie as tabelas: `node migrations/run.js migrations/2026-11-30_folha_pagamento.sql`
+3. Defina a senha (só pelo terminal do servidor; não existe tela para isso): `node scripts/folha_senha.js`
+4. Reinicie o servidor e acesse `/folha` (link "Folha de Pagamento" no menu Financeiro, visível só para Administrador).
+
+Regras de acesso: a sessão do módulo dura 30 minutos e fica só na aba aberta; 5 senhas erradas travam o desbloqueio por 15 minutos; trocar a senha derruba as sessões abertas; toda tentativa fica em `folha_acesso_log`.
+
+Os dados de cada mês entram pelo botão **Importar conferência (.json)**. Os arquivos `folha_*.json` estão no `.gitignore`: **não versione dados de funcionários**.

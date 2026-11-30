@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="pt-br" class="h-full bg-gray-50">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Folha de Pagamento</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="assets/style.css?v=c0f20d8a">
+    <link rel="icon" href="/assets/favicon.ico" type="image/x-icon">
+    <script src="https://unpkg.com/feather-icons"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link href="https://unpkg.com/tabulator-tables@6.2.1/dist/css/tabulator_simple.min.css" rel="stylesheet">
+    <script type="text/javascript" src="https://unpkg.com/tabulator-tables@6.2.1/dist/js/tabulator.min.js"></script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .tabulator { border: none; background-color: white; font-size: 0.75rem; }
+        .tabulator-header { border-bottom: 2px solid #e5e7eb !important; background-color: #f8fafc !important; color: #475569; font-weight: 700; text-transform: uppercase; font-size: 0.68rem; }
+        .tabulator-header .tabulator-col { background-color: #f8fafc !important; border-right: 1px solid #e2e8f0; }
+        .tabulator-row { border-bottom: 1px solid #f1f5f9; min-height: 30px; }
+        .tabulator-cell { padding: 4px 6px !important; }
+        .linha-verificar { background-color: #fef9c3 !important; }
+        .linha-cinza { background-color: #f3f4f6 !important; color: #6b7280; }
+        .linha-pendente { background-color: #fee2e2 !important; }
+        .card-num { font-variant-numeric: tabular-nums; }
+    </style>
+</head>
+<body class="h-full text-gray-900 flex flex-col overflow-hidden">
+
+    <header class="bg-white border-b h-14 flex items-center justify-between px-6 shadow-sm z-30 shrink-0">
+        <div class="flex items-center gap-4">
+            <a href="index.html" class="text-gray-500 hover:text-indigo-600 flex items-center gap-1.5 font-semibold text-xs py-2 px-3 hover:bg-gray-50 rounded-md">
+                <i data-feather="arrow-left" class="w-4 h-4"></i> MENU PRINCIPAL
+            </a>
+            <div class="h-6 w-px bg-gray-200"></div>
+            <h1 class="text-base font-bold text-gray-800 flex items-center gap-2">
+                <div class="p-1.5 bg-rose-50 rounded-md"><i data-feather="lock" class="w-4 h-4 text-rose-600"></i></div>
+                Folha de Pagamento
+            </h1>
+        </div>
+        <div class="flex items-center gap-4">
+            <span id="sessao-restante" class="hidden text-[11px] text-gray-500"></span>
+            <button id="btn-trancar" class="hidden text-xs font-bold text-rose-700 border border-rose-200 hover:bg-rose-600 hover:text-white px-3 py-1.5 rounded">TRANCAR</button>
+            <div class="flex flex-col items-end mr-2">
+                <span class="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Usuário Logado</span>
+                <strong id="folha-user-name" class="text-sm text-gray-700 leading-none">...</strong>
+            </div>
+            <button id="logout-btn" class="text-xs font-bold text-red-600 hover:text-white border border-red-200 hover:bg-red-600 px-3 py-1.5 rounded">SAIR</button>
+        </div>
+    </header>
+
+    <!-- Tela de bloqueio -->
+    <main id="tela-bloqueio" class="flex-1 flex items-center justify-center p-6">
+        <form id="form-senha" class="bg-white shadow-lg rounded-xl border border-gray-200 p-8 w-full max-w-sm space-y-4" autocomplete="off">
+            <div class="flex flex-col items-center gap-2 text-center">
+                <div class="p-3 bg-rose-50 rounded-full"><i data-feather="lock" class="w-6 h-6 text-rose-600"></i></div>
+                <h2 class="text-lg font-bold text-gray-800">Módulo trancado</h2>
+                <p class="text-xs text-gray-500">Digite a senha do módulo Folha de Pagamento.</p>
+            </div>
+            <input type="password" id="senha-folha" class="w-full border border-gray-300 rounded-md p-2 text-sm" placeholder="Senha do módulo" autocomplete="new-password" required>
+            <p id="erro-senha" class="text-xs text-red-600 hidden"></p>
+            <button type="submit" class="w-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold py-2 rounded-md">DESTRANCAR</button>
+            <p id="aviso-indisponivel" class="text-xs text-gray-500 hidden text-center">Módulo indisponível para este usuário.</p>
+        </form>
+    </main>
+
+    <!-- Conteúdo (só aparece destrancado) -->
+    <main id="tela-folha" class="hidden flex-1 flex flex-col overflow-hidden">
+        <div class="bg-white px-4 py-2 border-b border-gray-200 shrink-0 shadow-sm flex flex-wrap gap-2 items-center">
+            <select id="sel-competencia" class="h-8 border-gray-300 rounded text-xs bg-gray-50 font-bold min-w-[140px]"></select>
+            <button id="btn-nova-competencia" class="h-8 px-3 border border-gray-300 rounded text-xs font-bold hover:bg-gray-50 flex items-center gap-1.5"><i data-feather="plus" class="w-3.5 h-3.5"></i> COMPETÊNCIA</button>
+            <label class="h-8 px-3 border border-gray-300 rounded text-xs font-bold hover:bg-gray-50 flex items-center gap-1.5 cursor-pointer">
+                <i data-feather="upload" class="w-3.5 h-3.5"></i> IMPORTAR CONFERÊNCIA (.json)
+                <input type="file" id="arquivo-importar" accept=".json,application/json" class="hidden">
+            </label>
+            <button id="btn-exportar" class="h-8 px-3 border border-gray-300 rounded text-xs font-bold hover:bg-gray-50 flex items-center gap-1.5"><i data-feather="download" class="w-3.5 h-3.5"></i> EXPORTAR CSV</button>
+            <div class="h-6 w-px bg-gray-200 mx-1"></div>
+            <select id="filtro-loja" class="h-8 border-gray-300 rounded text-xs"><option value="">Todas as lojas</option></select>
+            <select id="filtro-pagar" class="h-8 border-gray-300 rounded text-xs">
+                <option value="">Todas as situações</option>
+                <option value="FIM_MES">Pagar no fim do mês</option>
+                <option value="VERIFICAR">Verificar</option>
+                <option value="PENDENTE">Sem folha (pendente)</option>
+                <option value="QUINTO_DIA">5º dia</option>
+                <option value="NAO_PAGA">Não paga</option>
+            </select>
+            <input id="busca" type="search" placeholder="Buscar funcionário..." class="h-8 border-gray-300 rounded text-xs w-48">
+            <div class="flex-1"></div>
+            <span id="status-competencia" class="text-xs font-bold px-2 py-1 rounded"></span>
+            <button id="btn-status" class="h-8 px-3 border border-gray-300 rounded text-xs font-bold hover:bg-gray-50"></button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4 space-y-4">
+            <section id="cards-resumo" class="grid grid-cols-2 md:grid-cols-4 gap-3"></section>
+
+            <section class="grid md:grid-cols-2 gap-4">
+                <div class="bg-white rounded-lg border border-gray-200 shadow-sm">
+                    <h3 class="text-xs font-bold text-gray-600 uppercase px-4 py-2 border-b">Por loja</h3>
+                    <div id="resumo-loja" class="text-xs"></div>
+                </div>
+                <div class="bg-white rounded-lg border border-gray-200 shadow-sm">
+                    <h3 class="text-xs font-bold text-gray-600 uppercase px-4 py-2 border-b">Por empresa</h3>
+                    <div id="resumo-empresa" class="text-xs"></div>
+                </div>
+            </section>
+
+            <section class="bg-white rounded-lg border border-gray-200 shadow-sm">
+                <div class="flex items-center justify-between px-4 py-2 border-b">
+                    <h3 class="text-xs font-bold text-gray-600 uppercase">Conferência por funcionário</h3>
+                    <span class="text-[11px] text-gray-400">Clique em Ajuste, Pagar em, Obs. ou Pago para editar</span>
+                </div>
+                <div id="tabela-funcionarios"></div>
+            </section>
+
+            <section class="bg-white rounded-lg border border-gray-200 shadow-sm">
+                <div class="flex items-center justify-between px-4 py-2 border-b">
+                    <h3 class="text-xs font-bold text-gray-600 uppercase">Extras do fim do mês (fora da folha)</h3>
+                    <button id="btn-nova-extra" class="h-7 px-2 border border-gray-300 rounded text-[11px] font-bold hover:bg-gray-50 flex items-center gap-1"><i data-feather="plus" class="w-3 h-3"></i> EXTRA</button>
+                </div>
+                <div id="tabela-extras"></div>
+            </section>
+        </div>
+    </main>
+
+    <script src="assets/global.js?v=67c596aa"></script>
+    <script src="folha.js?v=93b6e623"></script>
+</body>
+</html>

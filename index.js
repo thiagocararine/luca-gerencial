@@ -42,6 +42,7 @@ const estoqueRoutes = require('./routes/routes_estoque');
 const financeiroRoutes = require('./routes/routes_financeiro');
 const conciliacaoRoutes = require('./routes/routes_conciliacao');
 const tesourariaRoutes = require('./routes/routes_tesouraria');
+const folhaRoutes = require('./routes/routes_folha');
 
 // 5. Utilização das Rotas da API
 const apiRouter = express.Router();
@@ -56,6 +57,7 @@ apiRouter.use('/estoque', estoqueRoutes);
 apiRouter.use('/financeiro', financeiroRoutes);
 apiRouter.use('/conciliacao', conciliacaoRoutes);
 apiRouter.use('/tesouraria', tesourariaRoutes);
+apiRouter.use('/folha', folhaRoutes);
 
 app.use('/api', apiRouter);
 
@@ -79,6 +81,7 @@ app.get('/entregas', (req, res) => res.sendFile(path.join(__dirname, 'entregas.h
 app.get('/produtos', (req, res) => res.sendFile(path.join(__dirname, 'produtos.html')));
 app.get('/settings', (req, res) => res.sendFile(path.join(__dirname, 'settings.html')));
 app.get('/tesouraria', (req, res) => res.sendFile(path.join(__dirname, 'tesouraria.html')));
+app.get('/folha', (req, res) => res.sendFile(path.join(__dirname, 'folha.html')));
 // Adicione as demais conforme necessário (login, dashboard/index, etc.)
 
 // 7. Iniciar o Servidor
