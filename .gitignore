@@ -29,3 +29,5 @@ Desktop.ini
 # Editores
 .vscode/
 .idea/
+# Dados da folha de pagamento (arquivos de importação) - NUNCA versionar
+folha_*.json
