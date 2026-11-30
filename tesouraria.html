@@ -91,6 +91,26 @@
 
     <!-- Fechamento do dia: a mesma dinâmica da planilha da operadora (pagamentos, recursos, caixa das lojas, resultado) -->
     <div id="vista-fechamento" class="hidden flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+        <!-- Período: só o dia, sábado a segunda (sugerido na segunda) ou um período escolhido (feriados) -->
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-bold text-gray-500 uppercase tracking-wide">Fechamento</span>
+            <div class="flex rounded border border-gray-300 overflow-hidden bg-white">
+                <button data-periodo="dia" class="btn-periodo h-7 px-3 font-bold">Só o dia</button>
+                <button data-periodo="fds" id="btn-periodo-fds" class="btn-periodo h-7 px-3 font-bold border-l border-gray-300">Sáb → Seg</button>
+                <button data-periodo="escolher" class="btn-periodo h-7 px-3 font-bold border-l border-gray-300">Escolher período…</button>
+            </div>
+            <span id="fech-periodo-rotulo" class="font-bold text-indigo-700"></span>
+            <button id="btn-voltar-periodo" class="hidden h-7 px-3 rounded border border-indigo-300 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 font-bold"></button>
+        </div>
+
+        <section id="fech-periodo-secao" class="hidden bg-white rounded-lg border border-indigo-200 shadow-sm">
+            <div class="flex items-center gap-2 px-4 py-2.5 border-b border-gray-100">
+                <h2 class="text-sm font-bold text-gray-800">Resultado por dia</h2>
+                <span class="text-[11px] text-gray-400">cada lançamento fica na data dele · clique no dia para abrir só ele</span>
+            </div>
+            <div id="fech-periodo-resultado" class="text-xs overflow-x-auto"></div>
+        </section>
+
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div class="bg-white rounded-lg border border-gray-200 border-l-4 border-l-green-500 shadow-sm px-4 py-2.5">
                 <p class="text-[10px] font-bold text-gray-500 uppercase tracking-wide">Recursos</p>
@@ -108,7 +128,7 @@
                 <p class="text-[11px] text-gray-400">lançadas pelas lojas no dia</p>
             </div>
             <div class="bg-white rounded-lg border border-gray-200 border-l-4 border-l-indigo-500 shadow-sm px-4 py-2.5">
-                <p class="text-[10px] font-bold text-gray-500 uppercase tracking-wide">Resultado do dia</p>
+                <p class="text-[10px] font-bold text-gray-500 uppercase tracking-wide">Resultado <span class="fech-quando">do dia</span></p>
                 <p id="fech-kpi-resultado" class="text-2xl font-black text-gray-800 leading-tight">R$ 0,00</p>
                 <p class="text-[11px] text-gray-400">recursos − despesas das lojas − taxas − pagamentos</p>
             </div>
@@ -117,7 +137,7 @@
         <div class="grid grid-cols-1 xl:grid-cols-5 gap-3 items-start">
             <section class="xl:col-span-3 bg-white rounded-lg border border-gray-200 shadow-sm">
                 <div class="flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-gray-100">
-                    <h2 class="text-sm font-bold text-gray-800">1. Pagamentos do dia</h2>
+                    <h2 class="text-sm font-bold text-gray-800">1. Pagamentos <span class="fech-quando">do dia</span></h2>
                     <div class="ml-auto flex gap-2">
                         <button id="btn-fech-puxar-pagamentos" class="h-8 px-3 rounded text-xs font-bold border border-blue-300 text-blue-700 bg-blue-50 hover:bg-blue-100 flex items-center gap-1.5">
                             <i data-feather="download" class="w-3.5 h-3.5"></i> Puxar pagos do ERP <span id="fech-pag-pendentes" class="hidden bg-blue-600 text-white rounded-full px-1.5 text-[10px]"></span>
@@ -157,7 +177,7 @@
                 </section>
 
                 <section class="bg-white rounded-lg border border-gray-200 shadow-sm">
-                    <div class="px-4 py-2.5 border-b border-gray-100"><h2 class="text-sm font-bold text-gray-800">4. Resultado do dia</h2></div>
+                    <div class="px-4 py-2.5 border-b border-gray-100"><h2 class="text-sm font-bold text-gray-800">4. Resultado <span class="fech-quando">do dia</span></h2></div>
                     <div id="fech-resultado" class="text-xs"></div>
                 </section>
             </div>
@@ -532,7 +552,7 @@
     </div>
 
     <script src="assets/global.js?v=20261104"></script>
-    <script src="tesouraria.js?v=20261127"></script>
-    <script src="fechamento.js?v=20261125c"></script>
+    <script src="tesouraria.js?v=20261130"></script>
+    <script src="fechamento.js?v=20261130"></script>
 </body>
 </html>
