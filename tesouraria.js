@@ -1367,8 +1367,8 @@ function resumoPorLoja(efetivos) {
 }
 
 // Totais do dia usados no PDF e no WhatsApp (estornos não entram).
-function resumoDoDia() {
-    const efetivos = movimentosDoDia.filter(entraNoResultado);
+function resumoDoDia(movimentos = movimentosDoDia) {
+    const efetivos = movimentos.filter(entraNoResultado);
     const entradas = efetivos.filter(m => m.tipo === 'entrada');
     const saidas = efetivos.filter(m => m.tipo === 'saida');
 
@@ -1408,12 +1408,47 @@ function dataPorExtenso(iso) {
     return texto.charAt(0).toUpperCase() + texto.slice(1);
 }
 
-// A4 paisagem (297 x 210 mm): cabeçalho, 4 indicadores, 3 resumos lado a lado e o detalhe.
-function gerarPDF() {
+// Período do fechamento (fim de semana/feriado) que está na tela, ou null (só o dia).
+function periodoDoRelatorio() {
+    return typeof periodoParaRelatorio === 'function' ? periodoParaRelatorio() : null;
+}
+
+// Despesas das lojas como o Fechamento mostra: o que as lojas lançaram (lido na hora), não a cópia
+// gravada junto com o dinheiro do apurado (que fica velha se a loja lança depois).
+function comDespesasVivas(movimentos, data, caixa) {
+    if (!Array.isArray(caixa)) return movimentos;
+    const semCopia = movimentos.filter(m => !(m.origem === 'despesa_caixa' && m.tipo === 'saida'));
+    const vivas = caixa.filter(l => Number(l.consumido) > 0).map(l => ({
+        id: `loja-${data}-${l.cod_filial}`, tipo: 'saida', status: 'ativo', natureza: 'normal',
+        origem: 'despesa_caixa', origem_ref: `${data}|${l.cod_filial}|dinheiro|consumo`, forma_pagamento: 'dinheiro',
+        valor: Number(l.consumido), descricao: `Despesas do caixa - ${l.loja}`, grupo_despesa: 'Despesas das lojas',
+        nome_conta: '-', nome_centro_custo: l.loja, nome_usuario_lancamento: 'lojas', _dia: data
+    }));
+    return [...semCopia, ...vivas];
+}
+
+function movimentosDoRelatorio(periodo) {
+    if (periodo) return periodo.dias.flatMap(d => comDespesasVivas(d.movimentos, d.data, d.caixa));
+    const caixa = typeof caixaLojasFechamento !== 'undefined' ? caixaLojasFechamento : null;
+    return comDespesasVivas(movimentosDoDia, document.getElementById('filtro-data').value, caixa);
+}
+
+function rotuloDiaRelatorio(iso) {
+    const [ano, mes, dia] = iso.split('-').map(Number);
+    const semana = new Date(ano, mes - 1, dia).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+    return `${semana.charAt(0).toUpperCase() + semana.slice(1)} ${formatarDataBR(iso).slice(0, 5)}`;
+}
+
+// A4 paisagem (297 x 210 mm): cabeçalho, 4 indicadores, entradas por loja, resumos e o detalhe.
+// Com `periodo` (fim de semana/feriado): soma os dias, mostra o resumo por dia e a data de cada lançamento.
+function gerarPDF(periodo = periodoDoRelatorio()) {
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const dataRef = document.getElementById('filtro-data').value;
-    const r = resumoDoDia();
+    const r = resumoDoDia(movimentosDoRelatorio(periodo));
+    const tituloData = periodo
+        ? `${dataPorExtenso(periodo.de)} a ${dataPorExtenso(periodo.ate)}`
+        : dataPorExtenso(dataRef);
     const largura = doc.internal.pageSize.getWidth();
     const altura = doc.internal.pageSize.getHeight();
     const margem = 12;
@@ -1426,10 +1461,10 @@ function gerarPDF() {
     doc.setTextColor(255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(16);
-    doc.text('BOLETIM DE TESOURARIA', margem, 10);
+    doc.text(periodo ? 'BOLETIM DE TESOURARIA · PERÍODO' : 'BOLETIM DE TESOURARIA', margem, 10);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
-    doc.text(dataPorExtenso(dataRef), margem, 16.5);
+    doc.text(tituloData, margem, 16.5);
     const agora = new Date();
     doc.setFontSize(8);
     doc.text(`Gerado em ${agora.toLocaleDateString('pt-BR')} às ${agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`, largura - margem, 10, { align: 'right' });
@@ -1441,7 +1476,7 @@ function gerarPDF() {
     const indicadores = [
         { rotulo: 'TOTAL DE ENTRADAS', valor: formatarMoeda(r.totalEntradas), detalhe: `${r.entradas.length} lançamento(s)`, cor: COR.verde },
         { rotulo: 'TOTAL DE SAÍDAS', valor: formatarMoeda(r.totalSaidas), detalhe: `${r.saidas.length} lançamento(s)`, cor: COR.vermelho },
-        { rotulo: 'LÍQUIDO DO DIA', valor: formatarMoeda(r.liquido), detalhe: 'entradas - saídas', cor: r.liquido < 0 ? COR.vermelho : COR.indigo },
+        { rotulo: periodo ? 'LÍQUIDO DO PERÍODO' : 'LÍQUIDO DO DIA', valor: formatarMoeda(r.liquido), detalhe: 'entradas - saídas', cor: r.liquido < 0 ? COR.vermelho : COR.indigo },
         { rotulo: 'JUROS E MULTAS PAGOS', valor: formatarMoeda(r.totalJuros), detalhe: r.comJuros.length ? `${r.comJuros.length} pagamento(s) com juros · ${percentual(r.totalJuros, r.totalSaidas)} das saídas` : 'nenhum pagamento com juros', cor: r.totalJuros ? [180, 83, 9] : COR.cinza }
     ];
     const espaco = 5;
@@ -1507,6 +1542,37 @@ function gerarPDF() {
     });
     let fimResumos = doc.lastAutoTable.finalY;
 
+    if (periodo) {
+        const porDia = periodo.dias.map(d => {
+            const efetivos = comDespesasVivas(d.movimentos, d.data, d.caixa).filter(entraNoResultado);
+            const saidas = efetivos.filter(m => m.tipo === 'saida');
+            const entradas = somar(efetivos.filter(m => m.tipo === 'entrada'));
+            const taxas = somar(saidas.filter(m => m.origem === 'erp_receber'));
+            const despLojas = somar(saidas.filter(m => m.origem === 'despesa_caixa'));
+            const pagamentos = somar(saidas) - taxas - despLojas;
+            return { data: d.data, entradas, taxas, despLojas, pagamentos, liquido: entradas - somar(saidas) };
+        });
+        const soma = campo => porDia.reduce((acc, d) => acc + d[campo], 0);
+        const linha = (rotulo, campo, sinal = 1) => [rotulo, ...porDia.map(d => formatarMoeda(sinal * d[campo])), formatarMoeda(sinal * soma(campo))];
+        const colunas = {};
+        for (let i = 1; i <= porDia.length + 1; i++) colunas[i] = { halign: 'right' };
+        doc.autoTable({
+            ...estiloResumo,
+            startY: fimResumos + 5,
+            margin: { left: margem, right: margem },
+            head: [['Resumo por dia', ...porDia.map(d => rotuloDiaRelatorio(d.data)), 'Total do período']],
+            body: [
+                linha('Entradas', 'entradas'),
+                linha('(−) Taxas das maquininhas', 'taxas', -1),
+                linha('(−) Despesas das lojas', 'despLojas', -1),
+                linha('(−) Pagamentos', 'pagamentos', -1)
+            ],
+            foot: [linha('Líquido', 'liquido')],
+            columnStyles: { 0: { fontStyle: 'bold', cellWidth: 50 }, ...colunas }
+        });
+        fimResumos = doc.lastAutoTable.finalY;
+    }
+
     // Saídas lado a lado (e "Por conta" só quando há mais de uma conta no dia).
     const resumosSaidas = [
         { linhas: r.porCentro.map(l => [l.nome, formatarMoeda(l.valor), percentual(l.valor, r.totalSaidas)]), head: ['Saídas por centro de custo', 'Valor', '%'], foot: ['Total', formatarMoeda(r.totalSaidas), r.totalSaidas ? '100%' : '-'] },
@@ -1542,9 +1608,9 @@ function gerarPDF() {
         startY: fimResumos + 10,
         margin: { left: margem, right: margem, top: 16, bottom: 14 },
         theme: 'striped',
-        head: [['Tipo', 'Conta', 'Centro de custo', 'Grupo / Tipo', 'Descrição', 'Favorecido', 'NF', 'Forma / Origem', 'Lançado por', 'Entrada', 'Juros', 'Saída']],
+        head: [[periodo ? 'Dia / Tipo' : 'Tipo', 'Conta', 'Centro de custo', 'Grupo / Tipo', 'Descrição', 'Favorecido', 'NF', 'Forma / Origem', 'Lançado por', 'Entrada', 'Juros', 'Saída']],
         body: ordenados.map(m => [
-            m.tipo === 'entrada' ? 'Entrada' : 'Saída',
+            (periodo && m._dia ? `${formatarDataBR(m._dia).slice(0, 5)} · ` : '') + (m.tipo === 'entrada' ? 'Entrada' : 'Saída'),
             m.nome_conta || '-',
             m.nome_centro_custo || '-',
             textoClassificacao(m),
@@ -1562,7 +1628,7 @@ function gerarPDF() {
         headStyles: { fillColor: COR.indigo, textColor: 255, fontStyle: 'bold' },
         footStyles: { fillColor: [226, 232, 240], textColor: 30, fontStyle: 'bold' },
         columnStyles: {
-            0: { cellWidth: 14 }, 1: { cellWidth: 26 }, 2: { cellWidth: 24 }, 3: { cellWidth: 28 },
+            0: { cellWidth: periodo ? 20 : 14 }, 1: { cellWidth: periodo ? 20 : 26 }, 2: { cellWidth: 24 }, 3: { cellWidth: 28 },
             4: { cellWidth: 'auto' }, 5: { cellWidth: 26 }, 6: { cellWidth: 15 }, 7: { cellWidth: 22 }, 8: { cellWidth: 20 },
             9: { cellWidth: 22, halign: 'right', textColor: COR.verde }, 10: { cellWidth: 18, halign: 'right', textColor: [180, 83, 9] },
             11: { cellWidth: 22, halign: 'right', textColor: COR.vermelho }
@@ -1573,7 +1639,7 @@ function gerarPDF() {
                 doc.setTextColor(...COR.indigo);
                 doc.setFont('helvetica', 'bold');
                 doc.setFontSize(9);
-                doc.text(`Boletim de Tesouraria — ${formatarDataBR(dataRef)} (continuação)`, margem, 10);
+                doc.text(`Boletim de Tesouraria — ${periodo ? `${formatarDataBR(periodo.de)} a ${formatarDataBR(periodo.ate)}` : formatarDataBR(dataRef)} (continuação)`, margem, 10);
             }
         }
     });
@@ -1595,19 +1661,28 @@ function gerarPDF() {
 }
 
 function exportarPDF() {
-    if (!movimentosDoDia.some(movimentoEfetivo)) return dialogoAviso('Nenhum movimento válido para o relatório neste dia.');
-    const doc = gerarPDF();
-    doc.save(`Tesouraria_${document.getElementById('filtro-data').value}.pdf`);
+    const periodo = periodoDoRelatorio();
+    if (!movimentosDoRelatorio(periodo).some(movimentoEfetivo)) return dialogoAviso(`Nenhum movimento válido para o relatório neste ${periodo ? 'período' : 'dia'}.`);
+    const doc = gerarPDF(periodo);
+    doc.save(periodo ? `Tesouraria_${periodo.de}_a_${periodo.ate}.pdf` : `Tesouraria_${document.getElementById('filtro-data').value}.pdf`);
 }
 
 function textoWhatsApp() {
     const dataRef = document.getElementById('filtro-data').value;
-    const r = resumoDoDia();
-    let texto = `*Boletim de Tesouraria — ${formatarDataBR(dataRef)}*\n\n`;
+    const periodo = periodoDoRelatorio();
+    const r = resumoDoDia(movimentosDoRelatorio(periodo));
+    let texto = `*Boletim de Tesouraria — ${periodo ? `${formatarDataBR(periodo.de)} a ${formatarDataBR(periodo.ate)}` : formatarDataBR(dataRef)}*\n\n`;
     texto += `Entradas: ${formatarMoeda(r.totalEntradas)}\n`;
     texto += `Saídas: ${formatarMoeda(r.totalSaidas)}\n`;
     if (r.totalJuros) texto += `  (das quais juros e multas: ${formatarMoeda(r.totalJuros)})\n`;
-    texto += `*Líquido do dia: ${formatarMoeda(r.liquido)}*\n`;
+    texto += `*Líquido do ${periodo ? 'período' : 'dia'}: ${formatarMoeda(r.liquido)}*\n`;
+    if (periodo) {
+        texto += `\n*Por dia*\n`;
+        periodo.dias.forEach(d => {
+            const dia = resumoDoDia(comDespesasVivas(d.movimentos, d.data, d.caixa));
+            texto += `• ${rotuloDiaRelatorio(d.data)}: ${formatarMoeda(dia.liquido)} (↓ ${formatarMoeda(dia.totalEntradas)} / ↑ ${formatarMoeda(dia.totalSaidas)})\n`;
+        });
+    }
     if (r.porLoja.linhas.length) {
         texto += `\n*Contribuição por loja* (entradas − taxas − despesas da loja)\n`;
         r.porLoja.linhas.forEach(l => {
@@ -1636,10 +1711,11 @@ async function compartilharWhatsApp() {
 
     // No celular, tenta compartilhar o PDF junto do texto. No desktop nem sempre é suportado
     // para arquivos, então cai para abrir o WhatsApp só com o texto (o PDF é baixado à parte).
-    if (movimentosDoDia.some(movimentoEfetivo) && navigator.canShare) {
+    const periodo = periodoDoRelatorio();
+    if (movimentosDoRelatorio(periodo).some(movimentoEfetivo) && navigator.canShare) {
         try {
-            const blob = gerarPDF().output('blob');
-            const file = new File([blob], `Tesouraria_${dataRef}.pdf`, { type: 'application/pdf' });
+            const blob = gerarPDF(periodo).output('blob');
+            const file = new File([blob], periodo ? `Tesouraria_${periodo.de}_a_${periodo.ate}.pdf` : `Tesouraria_${dataRef}.pdf`, { type: 'application/pdf' });
             if (navigator.canShare({ files: [file] })) {
                 await navigator.share({ text: texto, files: [file], title: 'Boletim de Tesouraria' });
                 return;

@@ -17,11 +17,15 @@ let sequenciaFechamento = 0;
 
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.btn-vista').forEach(btn => btn.addEventListener('click', () => trocarVista(btn.dataset.vista)));
-    document.getElementById('btn-fech-puxar-pagamentos').addEventListener('click', puxarPagamentosErp);
-    document.getElementById('btn-fech-novo-pagamento').addEventListener('click', abrirNovoPagamento);
-    document.getElementById('btn-fech-puxar-apurado').addEventListener('click', abrirPuxarApurado);
-    document.getElementById('btn-fech-novo-recurso').addEventListener('click', abrirNovoRecurso);
-    document.getElementById('btn-fech-retiradas').addEventListener('click', abrirRetiradas);
+    document.getElementById('btn-fech-puxar-pagamentos').addEventListener('click', () =>
+        noDiaDoPeriodo('Puxar pagos do ERP', d => d.pendentes.length ? `${d.pendentes.length} a puxar` : '', puxarPagamentosErp));
+    document.getElementById('btn-fech-novo-pagamento').addEventListener('click', () => noDiaDoPeriodo('Novo pagamento', () => '', abrirNovoPagamento));
+    document.getElementById('btn-fech-puxar-apurado').addEventListener('click', () =>
+        noDiaDoPeriodo('Puxar apurado do ERP', d => apuradoPendente(d.apurado) ? 'a puxar' : '', abrirPuxarApurado));
+    document.getElementById('btn-fech-novo-recurso').addEventListener('click', () => noDiaDoPeriodo('Novo recurso', () => '', abrirNovoRecurso));
+    document.getElementById('btn-fech-retiradas').addEventListener('click', () => noDiaDoPeriodo('Retiradas', () => '', abrirRetiradas));
+    document.querySelectorAll('.btn-periodo').forEach(btn => btn.addEventListener('click', () => escolherModoPeriodo(btn.dataset.periodo)));
+    document.getElementById('btn-voltar-periodo').addEventListener('click', voltarAoPeriodo);
     document.getElementById('btn-fech-modal-fechar').addEventListener('click', fecharModalFechamento);
     document.getElementById('btn-fech-modal-cancelar').addEventListener('click', fecharModalFechamento);
     document.getElementById('btn-fech-modal-ok').addEventListener('click', confirmarModalFechamento);
@@ -67,6 +71,12 @@ function exigirContaGeral() {
 
 function renderFechamento() {
     if (vistaAtual !== 'fechamento') return;
+    // Recarregou depois de uma ação num dia do período: o foco acabou (os dados vêm de novo).
+    if (!acaoModalFechamento) { dataFoco = null; backupFoco = null; }
+    decidirPeriodo();
+    atualizarBarraPeriodo();
+    if (periodoSelecionado) return carregarPeriodo();
+    periodoFechamento = null;
     caixaLojasFechamento = null; // o do dia anterior não vale para o dia na tela
     renderBlocosFechamento();
     carregarDadosErpFechamento();
@@ -81,8 +91,8 @@ function renderBlocosFechamento() {
     renderResultadoFechamento(c);
 }
 
-function classificarMovimentosDoDia() {
-    const ativos = movimentosDoDia.filter(movimentoEfetivo);
+function classificarMovimentosDoDia(movimentos = movimentosDoDia) {
+    const ativos = movimentos.filter(movimentoEfetivo);
     const noResultado = ativos.filter(entraNoResultado);
     const saidas = noResultado.filter(m => m.tipo === 'saida');
     const taxas = saidas.filter(m => m.origem === 'erp_receber');
@@ -105,7 +115,7 @@ async function carregarDadosErpFechamento() {
         apiFetch(`/erp/titulos?modo=baixados&data=${dataRef}`),
         apiFetch(`/fechamento/caixa-lojas?data=${dataRef}`)
     ]);
-    if (sequencia !== sequenciaFechamento) return;
+    if (sequencia !== sequenciaFechamento || periodoSelecionado) return;
     apuradoFechamento = apurado.status === 'fulfilled' ? apurado.value : [];
     pagamentosPendentesErp = pendentes.status === 'fulfilled' ? pendentes.value : [];
     caixaLojasFechamento = caixa.status === 'fulfilled' ? caixa.value : { erro: caixa.reason && caixa.reason.message };
@@ -237,7 +247,7 @@ function ligarBotoesEstornar(el) {
 
 async function puxarPagamentosErp() {
     if (!exigirContaGeral()) return;
-    const dataRef = document.getElementById('filtro-data').value;
+    const dataRef = dataFechamento();
     if (!pagamentosPendentesErp.length) {
         return dialogoAviso('Não há pagamentos do ERP neste dia fora do fechamento.', 'aviso', 'Nada para puxar');
     }
@@ -263,7 +273,7 @@ async function executarPuxarPagamentos(dataRef, unificar) {
         let msg = r.message;
         if (r.sem_classificacao) msg += `\n${r.sem_classificacao} ainda sem classificação: use "Classificar" ao lado do fornecedor. Na próxima vez ele já vem classificado.`;
         dialogoAviso(msg, 'sucesso', 'Pagamentos trazidos');
-        await carregarDia(dataRef);
+        await carregarDia(document.getElementById('filtro-data').value);
     } catch (err) {
         dialogoAviso('Erro ao puxar pagamentos: ' + err.message, 'erro');
     }
@@ -442,7 +452,7 @@ function abrirNovoPagamento() {
             await apiFetch('/movimentos', {
                 method: 'POST',
                 body: JSON.stringify({
-                    tipo: 'saida', id_conta: idContaGeral(), data_movimento: document.getElementById('filtro-data').value,
+                    tipo: 'saida', id_conta: idContaGeral(), data_movimento: dataFechamento(),
                     valor, valor_juros: juros, descricao: favorecido, favorecido,
                     grupo_despesa: grupoDespesa,
                     tipo_despesa: document.getElementById('fech-pg-tipo').value || null,
@@ -590,7 +600,7 @@ function abrirPuxarApurado() {
     const dataCurta = iso => iso.split('-').reverse().slice(0, 2).join('/');
 
     abrirModalFechamento({
-        titulo: `Puxar apurado do ERP · ${formatarDataBR(document.getElementById('filtro-data').value)}`,
+        titulo: `Puxar apurado do ERP · ${formatarDataBR(dataFechamento())}`,
         textoOk: 'Lançar apurado',
         largura: 'max-w-2xl',
         corpo: `
@@ -685,7 +695,7 @@ function abrirPuxarApurado() {
             }
             const r = await apiFetch('/apurado/lancar', {
                 method: 'POST',
-                body: JSON.stringify({ data_movimento: document.getElementById('filtro-data').value, itens })
+                body: JSON.stringify({ data_movimento: dataFechamento(), itens })
             });
             if (r.ja_lancados && r.ja_lancados.length) dialogoAviso(`Já estavam lançadas e foram ignoradas: ${r.ja_lancados.join(', ')}.`);
         }
@@ -696,7 +706,7 @@ function abrirPuxarApurado() {
 // o que se quer retirar, o já retirado e a sobra no caixa.
 function abrirRetiradas() {
     abrirModalFechamento({
-        titulo: `Retiradas do caixa das lojas · ${formatarDataBR(document.getElementById('filtro-data').value)}`,
+        titulo: `Retiradas do caixa das lojas · ${formatarDataBR(dataFechamento())}`,
         textoOk: 'Fechar',
         largura: 'max-w-5xl',
         recarregar: false,
@@ -756,7 +766,7 @@ function abrirNovoRecurso() {
             await apiFetch('/movimentos', {
                 method: 'POST',
                 body: JSON.stringify({
-                    tipo: 'entrada', id_conta: idContaGeral(), data_movimento: document.getElementById('filtro-data').value,
+                    tipo: 'entrada', id_conta: idContaGeral(), data_movimento: dataFechamento(),
                     valor, descricao, forma_pagamento: transferencia ? 'transferencia' : 'outro',
                     natureza: transferencia ? 'transferencia' : 'normal'
                 })
@@ -924,21 +934,27 @@ function renderTabelaCaixaModal() {
 }
 
 async function recarregarCaixaLojas() {
-    const dataRef = document.getElementById('filtro-data').value;
+    const dataRef = dataFechamento();
     try {
         caixaLojasFechamento = await apiFetch(`/fechamento/caixa-lojas?data=${dataRef}`);
     } catch (err) {
         caixaLojasFechamento = { erro: err.message };
     }
     renderTabelaCaixaModal();
-    renderCaixaLojas();
+    if (periodoFechamento) {
+        const dia = periodoFechamento.dias.find(d => d.data === dataRef);
+        if (dia) dia.caixa = caixaLojasFechamento;
+        renderPeriodo();
+    } else {
+        renderCaixaLojas();
+    }
 }
 
 async function gravarCaixaLoja(cod, campos) {
     try {
         await apiFetch('/fechamento/caixa-lojas', {
             method: 'PUT',
-            body: JSON.stringify({ data_movimento: document.getElementById('filtro-data').value, cod_filial: cod, ...campos })
+            body: JSON.stringify({ data_movimento: dataFechamento(), cod_filial: cod, ...campos })
         });
         await recarregarCaixaLojas();
     } catch (err) {
@@ -949,7 +965,7 @@ async function gravarCaixaLoja(cod, campos) {
 // As perguntas abrem por cima do "Puxar do ERP", sem fechá-lo.
 async function informarContagem(loja) {
     if (!loja) return;
-    const dataRef = document.getElementById('filtro-data').value;
+    const dataRef = dataFechamento();
     const texto = await dialogoTexto(
         `Contagem do caixa · ${loja.loja}`,
         loja.saldo_contado_hoje != null ? String(loja.saldo_contado_hoje).replace('.', ',') : '',
@@ -978,7 +994,7 @@ async function registrarRetirada(loja) {
     try {
         await apiFetch('/fechamento/retirada', {
             method: 'POST',
-            body: JSON.stringify({ data_movimento: document.getElementById('filtro-data').value, cod_filial: loja.cod_filial, valor, observacao })
+            body: JSON.stringify({ data_movimento: dataFechamento(), cod_filial: loja.cod_filial, valor, observacao })
         });
         await recarregarCaixaLojas();
     } catch (err) {
@@ -1070,9 +1086,14 @@ function abrirModalFechamento({ titulo, corpo, textoOk, aoAbrir, aoConfirmar, re
     if (aoAbrir) aoAbrir();
 }
 
-function fecharModalFechamento() {
+// recarregarPeriodo: false quando quem fecha já vai recarregar a tela em seguida.
+function fecharModalFechamento(recarregarPeriodo = true) {
     acaoModalFechamento = null;
     fecharModal('modal-fech');
+    if (dataFoco) {
+        soltarFoco();
+        if (recarregarPeriodo === true || (recarregarPeriodo && recarregarPeriodo.type)) carregarDia(document.getElementById('filtro-data').value);
+    }
 }
 
 // aoConfirmar devolve false para manter o modal aberto (validação); erro de API também mantém.
@@ -1083,12 +1104,390 @@ async function confirmarModalFechamento() {
     try {
         const resultado = await acaoModalFechamento();
         if (resultado === false) return;
-        const recarregar = recarregarAoConfirmar;
-        fecharModalFechamento();
+        const recarregar = recarregarAoConfirmar || !!dataFoco;
+        fecharModalFechamento(false);
         if (recarregar) await carregarDia(document.getElementById('filtro-data').value);
     } catch (err) {
         dialogoAviso('Erro: ' + err.message, 'erro');
     } finally {
         botao.disabled = false;
     }
+}
+
+// --- PERÍODO (fim de semana e feriados) ---
+// Na segunda, o fechamento já abre de sábado a segunda; para feriado/feriadão o período é escolhido
+// à mão. Cada lançamento continua na data dele: a tela mostra os dias lado a lado e o total.
+// As ações (puxar, lançar, retiradas) perguntam o dia e funcionam como no fechamento de um dia só.
+
+let periodoSelecionado = null;   // { de, ate } ou null (só o dia)
+let dataBasePeriodo = null;      // dia da tela quando o período foi decidido
+let periodoRetorno = null;       // período de onde se abriu um dia, para voltar
+let periodoFechamento = null;    // { de, ate, dias: [{ data, movimentos, apurado, pendentes, caixa }] }
+let dataFoco = null;             // dia do período em que a ação aberta vai lançar
+let backupFoco = null;
+let sequenciaPeriodo = 0;
+
+const DIAS_SEMANA_CURTO = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+function dataFechamento() {
+    return dataFoco || document.getElementById('filtro-data').value;
+}
+
+function dataISO(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function somarDiasISO(iso, n) {
+    const [a, m, d] = iso.split('-').map(Number);
+    return dataISO(new Date(a, m - 1, d + n));
+}
+
+function diaDaSemana(iso) {
+    const [a, m, d] = iso.split('-').map(Number);
+    return new Date(a, m - 1, d).getDay();
+}
+
+function rotuloDia(iso) {
+    return `${DIAS_SEMANA_CURTO[diaDaSemana(iso)]} ${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+}
+
+function diasDoPeriodo(de, ate) {
+    const dias = [];
+    for (let d = de; d <= ate; d = somarDiasISO(d, 1)) dias.push(d);
+    return dias;
+}
+
+function periodoFimDeSemana(data) {
+    return diaDaSemana(data) === 1 ? { de: somarDiasISO(data, -2), ate: data } : null;
+}
+
+function apuradoPendente(apurado) {
+    return Array.isArray(apurado) && apurado.some(l => !l.id_movimento && l.valor_erp > 0);
+}
+
+// Só muda o período quando o dia da tela muda (setas/calendário); recarregar depois de lançar mantém.
+function decidirPeriodo() {
+    const data = document.getElementById('filtro-data').value;
+    if (data === dataBasePeriodo) return;
+    dataBasePeriodo = data;
+    periodoRetorno = null;
+    periodoSelecionado = periodoFimDeSemana(data);
+}
+
+function atualizarBarraPeriodo() {
+    const data = document.getElementById('filtro-data').value;
+    const fds = periodoFimDeSemana(data);
+    document.getElementById('btn-periodo-fds').classList.toggle('hidden', !fds);
+    const modo = !periodoSelecionado ? 'dia'
+        : (fds && periodoSelecionado.de === fds.de && periodoSelecionado.ate === fds.ate ? 'fds' : 'escolher');
+    document.querySelectorAll('.btn-periodo').forEach(btn => {
+        const ativo = btn.dataset.periodo === modo;
+        btn.classList.toggle('bg-indigo-600', ativo);
+        btn.classList.toggle('text-white', ativo);
+        btn.classList.toggle('text-gray-600', !ativo);
+    });
+    document.getElementById('fech-periodo-rotulo').textContent = periodoSelecionado
+        ? `${rotuloDia(periodoSelecionado.de)} → ${rotuloDia(periodoSelecionado.ate)} · ${diasDoPeriodo(periodoSelecionado.de, periodoSelecionado.ate).length} dias`
+        : '';
+    const voltar = document.getElementById('btn-voltar-periodo');
+    voltar.classList.toggle('hidden', !periodoRetorno);
+    if (periodoRetorno) voltar.textContent = `↩ Voltar ao período ${rotuloDia(periodoRetorno.de)} → ${rotuloDia(periodoRetorno.ate)}`;
+    document.querySelectorAll('.fech-quando').forEach(el => { el.textContent = periodoSelecionado ? 'do período' : 'do dia'; });
+    document.getElementById('fech-periodo-secao').classList.toggle('hidden', !periodoSelecionado);
+}
+
+function escolherModoPeriodo(modo) {
+    const data = document.getElementById('filtro-data').value;
+    periodoRetorno = null;
+    dataBasePeriodo = data;
+    if (modo === 'dia') { periodoSelecionado = null; return renderFechamento(); }
+    if (modo === 'fds') { periodoSelecionado = periodoFimDeSemana(data); return renderFechamento(); }
+
+    const atual = periodoSelecionado || { de: somarDiasISO(data, -1), ate: data };
+    abrirModalFechamento({
+        titulo: 'Fechamento de um período',
+        textoOk: 'Abrir período',
+        recarregar: false,
+        corpo: `
+            <p class="text-gray-600">Para feriado ou feriadão: os dias aparecem lado a lado, com o total do período. Cada lançamento continua na data dele.</p>
+            <div class="grid grid-cols-2 gap-3">
+                <div><label class="block text-xs font-bold text-gray-500 uppercase mb-1">De</label>
+                    <input id="fech-per-de" type="date" class="w-full border border-gray-300 rounded-md p-2 text-sm" value="${atual.de}"></div>
+                <div><label class="block text-xs font-bold text-gray-500 uppercase mb-1">Até</label>
+                    <input id="fech-per-ate" type="date" class="w-full border border-gray-300 rounded-md p-2 text-sm" value="${atual.ate}"></div>
+            </div>`,
+        aoConfirmar: async () => {
+            const de = document.getElementById('fech-per-de').value;
+            const ate = document.getElementById('fech-per-ate').value;
+            if (!de || !ate || de >= ate) { dialogoAviso('Escolha pelo menos dois dias ("de" antes de "até").'); return false; }
+            if (diasDoPeriodo(de, ate).length > 15) { dialogoAviso('O período pode ter no máximo 15 dias.'); return false; }
+            fecharModalFechamento(false);
+            periodoSelecionado = { de, ate };
+            dataBasePeriodo = ate;
+            document.getElementById('filtro-data').value = ate;
+            await carregarDia(ate);
+            return false;
+        }
+    });
+}
+
+function abrirDiaDoPeriodo(data) {
+    periodoRetorno = periodoSelecionado;
+    periodoSelecionado = null;
+    dataBasePeriodo = data;
+    document.getElementById('filtro-data').value = data;
+    carregarDia(data);
+}
+
+function voltarAoPeriodo() {
+    if (!periodoRetorno) return;
+    periodoSelecionado = periodoRetorno;
+    periodoRetorno = null;
+    dataBasePeriodo = periodoSelecionado.ate;
+    document.getElementById('filtro-data').value = periodoSelecionado.ate;
+    carregarDia(periodoSelecionado.ate);
+}
+
+async function carregarPeriodo() {
+    const sequencia = ++sequenciaPeriodo;
+    const { de, ate } = periodoSelecionado;
+    ['fech-periodo-resultado', 'fech-pagamentos', 'fech-recursos', 'fech-caixa-lojas', 'fech-resultado'].forEach(id => {
+        document.getElementById(id).innerHTML = '<p class="px-4 py-6 text-center text-gray-400">Carregando o período...</p>';
+    });
+    const valor = (r, padrao) => (r.status === 'fulfilled' ? r.value : padrao);
+    const dias = await Promise.all(diasDoPeriodo(de, ate).map(async data => {
+        const [movimentos, apurado, pendentes, caixa] = await Promise.allSettled([
+            apiFetch(`/movimentos?data=${data}`),
+            apiFetch(`/apurado?data=${data}`),
+            apiFetch(`/erp/titulos?modo=baixados&data=${data}`),
+            apiFetch(`/fechamento/caixa-lojas?data=${data}`)
+        ]);
+        return {
+            data,
+            movimentos: valor(movimentos, []).map(m => ({ ...m, _dia: data })),
+            apurado: valor(apurado, []),
+            pendentes: valor(pendentes, []),
+            caixa: caixa.status === 'fulfilled' ? caixa.value : { erro: caixa.reason && caixa.reason.message },
+            erro: movimentos.status === 'rejected'
+        };
+    }));
+    if (sequencia !== sequenciaPeriodo || !periodoSelecionado) return;
+    periodoFechamento = { de, ate, dias };
+    mostrarContador('fech-pag-pendentes', dias.reduce((acc, d) => acc + d.pendentes.length, 0));
+    mostrarContador('fech-apurado-pendente', dias.filter(d => apuradoPendente(d.apurado)).length);
+    renderPeriodo();
+}
+
+// Nas ações do período: escolhe o dia, "foca" nele (o resto do código usa os dados desse dia)
+// e chama a mesma função do fechamento de um dia.
+function noDiaDoPeriodo(titulo, info, acao) {
+    if (!periodoFechamento) return acao();
+    abrirModalFechamento({
+        titulo: `${titulo} · em qual dia?`,
+        textoOk: 'Fechar',
+        semCancelar: true,
+        recarregar: false,
+        corpo: `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${periodoFechamento.dias.map(d => {
+            const extra = info(d);
+            return `<button class="fech-escolher-dia p-3 rounded-lg border ${extra ? 'border-amber-300 bg-amber-50' : 'border-gray-200'} hover:border-indigo-400 hover:bg-indigo-50 text-left" data-dia="${d.data}">
+                <span class="block font-bold text-gray-800">${rotuloDia(d.data)}</span>
+                <span class="block text-[11px] ${extra ? 'text-amber-700 font-bold' : 'text-gray-400'}">${extra || formatarDataBR(d.data)}</span>
+            </button>`;
+        }).join('')}</div>`,
+        aoAbrir: () => document.querySelectorAll('.fech-escolher-dia').forEach(btn => btn.addEventListener('click', async () => {
+            const dia = periodoFechamento.dias.find(d => d.data === btn.dataset.dia);
+            fecharModalFechamento(false);
+            // fecharModal() esconde a janela 200 ms depois: abrir a próxima antes disso a faria sumir.
+            await new Promise(resolve => setTimeout(resolve, 250));
+            focarDia(dia);
+            await acao();
+            // Ação sem janela (aviso "nada para puxar", confirmação recusada): solta o foco já.
+            if (!acaoModalFechamento && dataFoco) soltarFoco();
+        })),
+        aoConfirmar: async () => {}
+    });
+}
+
+function focarDia(dia) {
+    backupFoco = { movimentosDoDia, apuradoFechamento, pagamentosPendentesErp, caixaLojasFechamento };
+    dataFoco = dia.data;
+    movimentosDoDia = dia.movimentos;
+    apuradoFechamento = dia.apurado;
+    pagamentosPendentesErp = dia.pendentes;
+    caixaLojasFechamento = dia.caixa;
+}
+
+function soltarFoco() {
+    if (backupFoco) {
+        ({ movimentosDoDia, apuradoFechamento, pagamentosPendentesErp, caixaLojasFechamento } = backupFoco);
+    }
+    backupFoco = null;
+    dataFoco = null;
+}
+
+// Totais de um dia do período, com a mesma conta do fechamento de um dia.
+function resumoDiaPeriodo(dia) {
+    const c = classificarMovimentosDoDia(dia.movimentos);
+    const lojas = Array.isArray(dia.caixa)
+        ? dia.caixa.map(l => ({ cod: l.cod_filial, loja: l.loja, valor: Number(l.consumido) || 0, lancou: l.itens.some(i => i.natureza !== 'retirada') }))
+        : null;
+    const despLojas = lojas ? lojas.reduce((acc, l) => acc + l.valor, 0) : somar(c.gastosLojas);
+    const recursos = somar(c.recursos);
+    const taxas = somar(c.taxas);
+    const pagamentos = somar(c.pagamentos);
+    return {
+        ...dia, c, lojas, despLojas, recursos, taxas, pagamentos,
+        juros: c.pagamentos.reduce((acc, m) => acc + Number(m.valor_juros || 0), 0),
+        resultado: recursos - despLojas - taxas - pagamentos,
+        pendApurado: apuradoPendente(dia.apurado),
+        pendPag: dia.pendentes.length
+    };
+}
+
+function renderPeriodo() {
+    if (!periodoFechamento) return;
+    const rs = periodoFechamento.dias.map(resumoDiaPeriodo);
+    const soma = campo => rs.reduce((acc, r) => acc + r[campo], 0);
+    const td = 'px-2 py-1.5 text-right whitespace-nowrap tabular-nums';
+    const cabecalhoDias = (primeira, classe = '') => `<thead><tr class="text-[10px] uppercase text-gray-500 border-b border-gray-100">
+        <th class="text-left font-bold px-4 py-1.5 ${classe}">${primeira}</th>
+        ${rs.map(r => `<th class="text-right font-bold px-2 py-1.5"><button class="fech-abrir-dia uppercase hover:text-indigo-700 hover:underline" data-dia="${r.data}" title="Abrir só este dia">${rotuloDia(r.data)}</button></th>`).join('')}
+        <th class="text-right font-bold px-4 py-1.5">Total</th></tr></thead>`;
+    const moeda = v => (v ? formatarMoeda(v) : '<span class="text-gray-300">-</span>');
+
+    // Resultado por dia (largura inteira)
+    const linhaRes = (rotulo, campo, sinal = 1, classe = '') => `<tr class="border-b border-gray-50 ${classe}">
+        <td class="px-4 py-1.5">${rotulo}</td>
+        ${rs.map(r => `<td class="${td}">${formatarMoeda(sinal * r[campo])}</td>`).join('')}
+        <td class="${td} px-4 font-bold">${formatarMoeda(sinal * soma(campo))}</td></tr>`;
+    const totalResultado = soma('resultado');
+    document.getElementById('fech-periodo-resultado').innerHTML = `<table class="w-full">
+        ${cabecalhoDias('')}
+        <tbody>
+            ${linhaRes('Recursos', 'recursos')}
+            ${linhaRes('(−) Despesas das lojas', 'despLojas', -1)}
+            ${linhaRes('(−) Taxas das maquininhas', 'taxas', -1)}
+            ${linhaRes('(−) Pagamentos', 'pagamentos', -1)}
+            <tr class="font-bold text-sm bg-gray-50">
+                <td class="px-4 py-2">Resultado</td>
+                ${rs.map(r => `<td class="${td} py-2 ${r.resultado < 0 ? 'text-red-700' : 'text-green-700'}">${formatarMoeda(r.resultado)}</td>`).join('')}
+                <td class="${td} px-4 py-2 ${totalResultado < 0 ? 'text-red-700' : 'text-green-700'}">${formatarMoeda(totalResultado)}</td>
+            </tr>
+            <tr class="text-[10px]">
+                <td class="px-4 py-1.5 text-gray-400">Pendências</td>
+                ${rs.map(r => {
+                    const itens = [];
+                    if (r.erro) itens.push('erro ao carregar');
+                    if (r.pendApurado) itens.push('apurado a puxar');
+                    if (r.pendPag) itens.push(`${r.pendPag} pago(s) do ERP fora`);
+                    return `<td class="px-2 py-1.5 text-right ${itens.length ? 'text-amber-700 font-bold' : 'text-green-600'}">${itens.length ? itens.join(' · ') : '✓ em dia'}</td>`;
+                }).join('')}
+                <td></td>
+            </tr>
+        </tbody></table>`;
+
+    // 1. Pagamentos: por fornecedor, um valor por dia
+    const pagamentos = rs.flatMap(r => r.c.pagamentos);
+    const grupos = agruparPorFornecedor(pagamentos);
+    const pendentes = rs.filter(r => r.pendPag);
+    let htmlPag = pendentes.length ? `<div class="mx-4 mt-3 px-3 py-2 rounded bg-blue-50 border border-blue-200 text-blue-800">
+        Pagamentos do ERP ainda fora do fechamento: ${pendentes.map(r => `<b>${rotuloDia(r.data)}</b> ${r.pendPag}`).join(' · ')}. Use "Puxar pagos do ERP".</div>` : '';
+    if (!grupos.length) {
+        htmlPag += '<p class="px-4 py-6 text-center text-gray-400">Nenhum pagamento no período.</p>';
+    } else {
+        htmlPag += `<table class="w-full mt-1">${cabecalhoDias('Favorecido')}<tbody>`;
+        grupos.forEach(g => {
+            const classificacao = g.semClassificacao.length
+                ? `<button class="fech-classificar ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold hover:bg-amber-200" data-chave="${escapeHtml(g.chave)}">Classificar ▾</button>`
+                : (g.semVeiculo.length ? `<button class="fech-classificar ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold hover:bg-amber-200" data-chave="${escapeHtml(g.chave)}">definir veículo</button>`
+                    : `<button class="fech-classificar ml-1 text-[10px] text-gray-400 hover:underline" data-chave="${escapeHtml(g.chave)}">${escapeHtml(g.classificacoes.join(', '))}</button>`);
+            htmlPag += `<tr class="border-b border-gray-50 hover:bg-gray-50">
+                <td class="px-4 py-1.5"><span class="font-semibold text-gray-800">${escapeHtml(g.nome)}</span>${g.itens.length > 1 ? ` <span class="text-[10px] text-gray-400">(${g.itens.length})</span>` : ''}${classificacao}</td>
+                ${rs.map(r => `<td class="${td}">${moeda(somar(g.itens.filter(m => m._dia === r.data)))}</td>`).join('')}
+                <td class="${td} px-4 font-bold">${formatarMoeda(g.total)}</td></tr>`;
+        });
+        const juros = pagamentos.reduce((acc, m) => acc + Number(m.valor_juros || 0), 0);
+        htmlPag += `</tbody><tfoot><tr class="font-bold bg-gray-50 border-t border-gray-200">
+            <td class="px-4 py-2">Total${juros ? ` <span class="text-[10px] font-normal text-amber-700">incl. ${formatarMoeda(juros)} de juros</span>` : ''}</td>
+            ${rs.map(r => `<td class="${td} py-2">${formatarMoeda(r.pagamentos)}</td>`).join('')}
+            <td class="${td} px-4 py-2">${formatarMoeda(soma('pagamentos'))}</td></tr></tfoot></table>`;
+    }
+    const elPag = document.getElementById('fech-pagamentos');
+    elPag.innerHTML = htmlPag;
+    elPag.querySelectorAll('.fech-classificar').forEach(btn => btn.addEventListener('click', () => abrirClassificarFornecedor(grupos.find(g => g.chave === btn.dataset.chave))));
+
+    // 2. Recursos: modalidade × dia
+    const doErp = (r, chave) => somar(r.c.recursos.filter(m => m.origem === 'erp_receber' && m.forma_pagamento === chave));
+    const linhasRec = ORDEM_MODALIDADES.map(chave => ({
+        nome: MODALIDADES_APURADO_LABEL[chave],
+        valores: rs.map(r => doErp(r, chave)),
+        pendentes: rs.map(r => Array.isArray(r.apurado) && r.apurado.some(l => l.modalidade === chave && !l.id_movimento && l.valor_erp > 0))
+    }));
+    linhasRec.push({ nome: 'Outros recursos', valores: rs.map(r => somar(r.c.recursos.filter(m => m.origem !== 'erp_receber'))), pendentes: rs.map(() => false) });
+    const visiveis = linhasRec.filter(l => l.valores.some(Boolean) || l.pendentes.some(Boolean));
+    document.getElementById('fech-recursos').innerHTML = `<table class="w-full mt-1">${cabecalhoDias('Origem')}<tbody>
+        ${visiveis.map(l => `<tr class="border-b border-gray-50">
+            <td class="px-4 py-1.5 font-semibold text-gray-800">${escapeHtml(l.nome)}</td>
+            ${l.valores.map((v, i) => `<td class="${td}">${moeda(v)}${l.pendentes[i] ? '<span class="block text-[10px] text-amber-700 font-bold">a puxar</span>' : ''}</td>`).join('')}
+            <td class="${td} px-4 font-bold">${formatarMoeda(l.valores.reduce((a, b) => a + b, 0))}</td></tr>`).join('')
+            || `<tr><td colspan="${rs.length + 2}" class="px-4 py-6 text-center text-gray-400">Nenhum recurso no período.</td></tr>`}
+        </tbody><tfoot><tr class="font-bold bg-gray-50 border-t border-gray-200"><td class="px-4 py-2">Total</td>
+            ${rs.map(r => `<td class="${td} py-2">${formatarMoeda(r.recursos)}</td>`).join('')}
+            <td class="${td} px-4 py-2">${formatarMoeda(soma('recursos'))}</td></tr></tfoot></table>`;
+
+    // 3. Caixa das lojas: despesas de cada loja por dia ("⚠" = a loja não lançou nada no dia)
+    const lojas = [];
+    rs.forEach(r => (r.lojas || []).forEach(l => { if (!lojas.some(x => x.cod === l.cod)) lojas.push({ cod: l.cod, loja: l.loja }); }));
+    document.getElementById('fech-caixa-lojas').innerHTML = lojas.length ? `<table class="w-full mt-1">${cabecalhoDias('Despesas da loja')}<tbody>
+        ${lojas.map(loja => {
+            let total = 0;
+            const celulas = rs.map(r => {
+                const l = (r.lojas || []).find(x => x.cod === loja.cod);
+                if (!l) return `<td class="${td} text-gray-300">-</td>`;
+                total += l.valor;
+                return `<td class="${td} ${l.valor ? 'text-red-700' : ''}">${l.lancou ? (l.valor ? formatarMoeda(-l.valor) : '-') : '<span class="text-[10px] font-bold text-amber-600" title="A loja não lançou despesas neste dia">⚠</span>'}</td>`;
+            }).join('');
+            return `<tr class="border-b border-gray-50"><td class="px-4 py-1.5 font-semibold text-gray-800">${escapeHtml(loja.loja)}</td>${celulas}<td class="${td} px-4 font-bold text-red-700">${total ? formatarMoeda(-total) : '-'}</td></tr>`;
+        }).join('')}
+        </tbody><tfoot><tr class="font-bold bg-gray-50 border-t border-gray-200"><td class="px-4 py-2">Total</td>
+            ${rs.map(r => `<td class="${td} py-2 text-red-700">${r.despLojas ? formatarMoeda(-r.despLojas) : '-'}</td>`).join('')}
+            <td class="${td} px-4 py-2 text-red-700">${soma('despLojas') ? formatarMoeda(-soma('despLojas')) : '-'}</td></tr></tfoot></table>
+        <p class="px-4 py-1.5 text-[10px] text-gray-400">⚠ = a loja não lançou despesas no dia · retiradas e saldo de cada dia no botão "Retiradas".</p>`
+        : '<p class="px-4 py-6 text-center text-gray-400">Sem dados do caixa das lojas.</p>';
+
+    // 4. Resultado do período e indicadores
+    const linha = (rotulo, valorTexto, extra = '', classe = '') => `
+        <div class="flex justify-between items-baseline px-4 py-1.5 border-b border-gray-50 ${classe}">
+            <span>${rotulo} ${extra}</span><span class="tabular-nums">${valorTexto}</span>
+        </div>`;
+    const juros = soma('juros');
+    document.getElementById('fech-resultado').innerHTML =
+        linha('Recursos', formatarMoeda(soma('recursos'))) +
+        linha('(−) Despesas das lojas', formatarMoeda(-soma('despLojas'))) +
+        linha('(−) Taxas das maquininhas', formatarMoeda(-soma('taxas'))) +
+        linha('(−) Pagamentos', formatarMoeda(-soma('pagamentos')), juros ? `<span class="text-amber-700 text-[10px]">incl. ${formatarMoeda(juros)} de juros</span>` : '') +
+        linha(`Resultado ${rotuloDia(periodoFechamento.de)} → ${rotuloDia(periodoFechamento.ate)}`, formatarMoeda(totalResultado), '', `font-bold text-sm bg-gray-50 ${totalResultado < 0 ? 'text-red-700' : 'text-green-700'}`);
+
+    document.getElementById('fech-kpi-recursos').textContent = formatarMoeda(soma('recursos'));
+    document.getElementById('fech-kpi-recursos-sub').textContent = `taxas ${formatarMoeda(soma('taxas'))}`;
+    document.getElementById('fech-kpi-pagamentos').textContent = formatarMoeda(soma('pagamentos'));
+    document.getElementById('fech-kpi-pagamentos-sub').textContent = `${pagamentos.length} pagamento(s) · juros ${formatarMoeda(juros)}`;
+    document.getElementById('fech-kpi-lojas').textContent = formatarMoeda(soma('despLojas'));
+    const elResultado = document.getElementById('fech-kpi-resultado');
+    elResultado.textContent = formatarMoeda(totalResultado);
+    elResultado.classList.toggle('text-red-700', totalResultado < 0);
+    elResultado.classList.toggle('text-gray-800', totalResultado >= 0);
+
+    document.querySelectorAll('#vista-fechamento .fech-abrir-dia').forEach(btn => btn.addEventListener('click', () => abrirDiaDoPeriodo(btn.dataset.dia)));
+    if (typeof feather !== 'undefined') feather.replace();
+}
+
+// Para o PDF/WhatsApp: os movimentos de cada dia do período que está na tela (ou null).
+function periodoParaRelatorio() {
+    if (vistaAtual !== 'fechamento' || !periodoFechamento) return null;
+    return {
+        de: periodoFechamento.de,
+        ate: periodoFechamento.ate,
+        dias: periodoFechamento.dias.map(d => ({ data: d.data, movimentos: d.movimentos, caixa: d.caixa }))
+    };
 }
