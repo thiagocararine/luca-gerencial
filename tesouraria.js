@@ -1379,10 +1379,10 @@ function resumoDoDia(movimentos = movimentosDoDia) {
         return { nome: conta.nome, entradas: e, saidas: s, liquido: e - s, qtd: doConta.length };
     }).filter(c => c.qtd > 0);
 
-    const agruparSaidas = chave => {
+    const agruparSaidas = (chave, semNome) => {
         const mapa = new Map();
         saidas.forEach(m => {
-            const nome = chave(m) || 'Sem classificação';
+            const nome = chave(m) || semNome;
             mapa.set(nome, (mapa.get(nome) || 0) + Number(m.valor));
         });
         return [...mapa.entries()].map(([nome, valor]) => ({ nome, valor })).sort((a, b) => b.valor - a.valor);
@@ -1397,8 +1397,8 @@ function resumoDoDia(movimentos = movimentosDoDia) {
         totalSaidas: somar(saidas),
         liquido: somar(entradas) - somar(saidas),
         porConta,
-        porCentro: agruparSaidas(m => m.nome_centro_custo),
-        porGrupo: agruparSaidas(m => m.grupo_despesa)
+        porCentro: agruparSaidas(m => m.nome_centro_custo, 'Sem centro de custo'),
+        porGrupo: agruparSaidas(m => m.grupo_despesa, 'Sem classificação')
     };
 }
 
@@ -1504,7 +1504,9 @@ function gerarPDF(periodo = periodoDoRelatorio()) {
         theme: 'grid',
         styles: { fontSize: 7.5, cellPadding: 1.4, lineColor: [226, 232, 240], lineWidth: 0.1 },
         headStyles: { fillColor: COR.cinza, textColor: 255, fontStyle: 'bold' },
-        footStyles: { fillColor: [226, 232, 240], textColor: 30, fontStyle: 'bold' }
+        footStyles: { fillColor: [226, 232, 240], textColor: 30, fontStyle: 'bold' },
+        // Título e total das colunas de valor alinhados à direita, como os valores.
+        didParseCell: dados => { if (dados.section !== 'body' && dados.column.index >= 1) dados.cell.styles.halign = 'right'; }
     };
 
     // Entradas por loja: quanto cada loja trouxe no dia, por modalidade, e o que sobra depois das
@@ -1526,7 +1528,7 @@ function gerarPDF(periodo = periodoDoRelatorio()) {
         ...estiloResumo,
         startY: 51,
         margin: { left: margem, right: margem },
-        head: [['Entradas por loja', 'Dinheiro', 'Pix / Depósito', 'Crédito', 'Débito', 'Outros', 'Total', '(−) Taxas', '(−) Desp. da loja', 'Contribuição', '%']],
+        head: [['Entradas por loja', 'Dinheiro', 'Pix / Depósito', 'Crédito', 'Débito', 'Outros', 'Total', '(-) Taxas', '(-) Desp. da loja', 'Contribuição', '%']],
         body: corpoLojas.length ? corpoLojas : [[{ content: 'Apurado das lojas ainda não lançado neste dia', colSpan: 11, styles: { textColor: 120 } }]],
         foot: [['Total', moedaOuTraco(somaLojas('dinheiro')), moedaOuTraco(somaLojas('pix')), moedaOuTraco(somaLojas('credito')),
             moedaOuTraco(somaLojas('debito')), moedaOuTraco(somaLojas('outros')), formatarMoeda(somaLojas('total') + pl.outrosRecursos),
@@ -1563,9 +1565,9 @@ function gerarPDF(periodo = periodoDoRelatorio()) {
             head: [['Resumo por dia', ...porDia.map(d => rotuloDiaRelatorio(d.data)), 'Total do período']],
             body: [
                 linha('Entradas', 'entradas'),
-                linha('(−) Taxas das maquininhas', 'taxas', -1),
-                linha('(−) Despesas das lojas', 'despLojas', -1),
-                linha('(−) Pagamentos', 'pagamentos', -1)
+                linha('(-) Taxas das maquininhas', 'taxas', -1),
+                linha('(-) Despesas das lojas', 'despLojas', -1),
+                linha('(-) Pagamentos', 'pagamentos', -1)
             ],
             foot: [linha('Líquido', 'liquido')],
             columnStyles: { 0: { fontStyle: 'bold', cellWidth: 50 }, ...colunas }
@@ -1582,7 +1584,15 @@ function gerarPDF(periodo = periodoDoRelatorio()) {
         resumosSaidas.push({ linhas: r.porConta.map(c => [c.nome, formatarMoeda(c.entradas), formatarMoeda(c.saidas)]), head: ['Por conta', 'Entradas', 'Saídas'], foot: ['Total', formatarMoeda(r.totalEntradas), formatarMoeda(r.totalSaidas)] });
     }
     const larguraResumo = (util - espaco * (resumosSaidas.length - 1)) / resumosSaidas.length;
-    const inicioSaidas = fimResumos + 5;
+    // As tabelas lado a lado não podem quebrar de página (sobraria uma página quase vazia):
+    // se não couberem no que resta, começam na página seguinte.
+    const alturaSaidas = (Math.max(...resumosSaidas.map(t => Math.max(t.linhas.length, 1))) + 2) * 6.3;
+    let inicioSaidas = fimResumos + 5;
+    if (inicioSaidas + alturaSaidas > altura - 14) {
+        doc.addPage();
+        inicioSaidas = 22;
+    }
+    fimResumos = inicioSaidas;
     resumosSaidas.forEach((t, i) => {
         doc.autoTable({
             ...estiloResumo,
@@ -1597,51 +1607,91 @@ function gerarPDF(periodo = periodoDoRelatorio()) {
         fimResumos = Math.max(fimResumos, doc.lastAutoTable.finalY);
     });
 
-    // Detalhe
-    doc.setTextColor(...COR.indigo);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.text('MOVIMENTOS DO DIA', margem, fimResumos + 8);
-
-    const ordenados = [...r.entradas, ...r.saidas];
-    doc.autoTable({
-        startY: fimResumos + 10,
+    // Detalhe: só o que não está resumido acima. As entradas do apurado, as taxas e as despesas
+    // das lojas já aparecem na tabela "Entradas por loja"; aqui ficam os pagamentos e os outros
+    // lançamentos (aportes, depósitos, saídas manuais), um por linha.
+    const resumidosAcima = m => m.origem === 'erp_receber' || m.origem === 'despesa_caixa';
+    const outrasEntradas = r.entradas.filter(m => !resumidosAcima(m));
+    const pagamentos = r.saidas.filter(m => !resumidosAcima(m));
+    const nomeDe = m => String(m.favorecido || m.descricao || '-').trim();
+    const ordenar = lista => [...lista].sort((a, b) => (a._dia || '').localeCompare(b._dia || '') || nomeDe(a).localeCompare(nomeDe(b), 'pt-BR'));
+    const parcela = m => { const p = String(m.descricao || '').match(/\(parc\. (\d+)\)/); return p ? ` · p.${p[1]}` : ''; };
+    const linhaDetalhe = m => [
+        ...(periodo ? [m._dia ? formatarDataBR(m._dia).slice(0, 5) : '-'] : []),
+        nomeDe(m),
+        textoClassificacao(m),
+        m.nome_centro_custo || '-',
+        m.numero_nf ? `${m.numero_nf}${parcela(m)}` : '-',
+        ORIGEM_LABEL[m.origem] || m.origem || '-',
+        Number(m.valor_juros) > 0 ? formatarMoeda(m.valor_juros) : '',
+        formatarMoeda(m.valor)
+    ];
+    const deslocamento = periodo ? 1 : 0;
+    const colunasDetalhe = cor => {
+        const c = {};
+        if (periodo) c[0] = { cellWidth: 13 };
+        c[deslocamento] = { cellWidth: 'auto', fontStyle: 'bold' };
+        c[deslocamento + 1] = { cellWidth: 58 };
+        c[deslocamento + 2] = { cellWidth: 30 };
+        c[deslocamento + 3] = { cellWidth: 24 };
+        c[deslocamento + 4] = { cellWidth: 24 };
+        c[deslocamento + 5] = { cellWidth: 20, halign: 'right', textColor: [180, 83, 9] };
+        c[deslocamento + 6] = { cellWidth: 26, halign: 'right', textColor: cor, fontStyle: 'bold' };
+        return c;
+    };
+    const cabecalhoDetalhe = primeira => [[...(periodo ? ['Dia'] : []), primeira, 'Grupo / Tipo', 'Centro de custo', 'NF', 'Origem', 'Juros', 'Valor']];
+    const vazioAntes = periodo ? [''] : [];
+    const estiloDetalhe = {
         margin: { left: margem, right: margem, top: 16, bottom: 14 },
         theme: 'striped',
-        head: [[periodo ? 'Dia / Tipo' : 'Tipo', 'Conta', 'Centro de custo', 'Grupo / Tipo', 'Descrição', 'Favorecido', 'NF', 'Forma / Origem', 'Lançado por', 'Entrada', 'Juros', 'Saída']],
-        body: ordenados.map(m => [
-            (periodo && m._dia ? `${formatarDataBR(m._dia).slice(0, 5)} · ` : '') + (m.tipo === 'entrada' ? 'Entrada' : 'Saída'),
-            m.nome_conta || '-',
-            m.nome_centro_custo || '-',
-            textoClassificacao(m),
-            m.descricao || '-',
-            m.favorecido || '-',
-            m.numero_nf || '-',
-            FORMAS_PAGAMENTO_LABEL[m.forma_pagamento] || m.forma_pagamento || '-',
-            ORIGEM_LABEL[m.origem] || m.origem,
-            m.tipo === 'entrada' ? formatarMoeda(m.valor) : '',
-            Number(m.valor_juros) > 0 ? formatarMoeda(m.valor_juros) : '',
-            m.tipo === 'saida' ? formatarMoeda(m.valor) : ''
-        ]),
-        foot: [['', '', '', '', '', '', '', '', 'Totais', formatarMoeda(r.totalEntradas), r.totalJuros ? formatarMoeda(r.totalJuros) : '', formatarMoeda(r.totalSaidas)]],
-        styles: { fontSize: 7, cellPadding: 1.3, overflow: 'linebreak', valign: 'middle' },
+        showFoot: 'lastPage',
+        rowPageBreak: 'avoid',
+        styles: { fontSize: 7.5, cellPadding: { top: 1.2, bottom: 1.2, left: 1.5, right: 1.5 }, overflow: 'linebreak', valign: 'middle' },
         headStyles: { fillColor: COR.indigo, textColor: 255, fontStyle: 'bold' },
         footStyles: { fillColor: [226, 232, 240], textColor: 30, fontStyle: 'bold' },
-        columnStyles: {
-            0: { cellWidth: periodo ? 20 : 14 }, 1: { cellWidth: periodo ? 20 : 26 }, 2: { cellWidth: 24 }, 3: { cellWidth: 28 },
-            4: { cellWidth: 'auto' }, 5: { cellWidth: 26 }, 6: { cellWidth: 15 }, 7: { cellWidth: 22 }, 8: { cellWidth: 20 },
-            9: { cellWidth: 22, halign: 'right', textColor: COR.verde }, 10: { cellWidth: 18, halign: 'right', textColor: [180, 83, 9] },
-            11: { cellWidth: 22, halign: 'right', textColor: COR.vermelho }
-        },
+        didParseCell: dados => { if (dados.section !== 'body' && dados.column.index >= deslocamento + 5) dados.cell.styles.halign = 'right'; },
         didDrawPage: dados => {
             // Páginas seguintes: cabeçalho curto para não perder a referência do dia.
             if (dados.pageNumber > 1) {
                 doc.setTextColor(...COR.indigo);
                 doc.setFont('helvetica', 'bold');
                 doc.setFontSize(9);
-                doc.text(`Boletim de Tesouraria — ${periodo ? `${formatarDataBR(periodo.de)} a ${formatarDataBR(periodo.ate)}` : formatarDataBR(dataRef)} (continuação)`, margem, 10);
+                doc.text(`Boletim de Tesouraria - ${periodo ? `${formatarDataBR(periodo.de)} a ${formatarDataBR(periodo.ate)}` : formatarDataBR(dataRef)} (continuação)`, margem, 10);
             }
         }
+    };
+    const tituloSecao = (texto, y) => {
+        // Título sozinho no pé da página fica feio: começa a seção na página seguinte.
+        if (y > altura - 40) { doc.addPage(); y = 22; }
+        doc.setTextColor(...COR.indigo);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text(texto, margem, y);
+        return y + 2;
+    };
+
+    let y = fimResumos + 8;
+    if (outrasEntradas.length) {
+        y = tituloSecao(periodo ? 'OUTROS RECURSOS DO PERÍODO' : 'OUTROS RECURSOS DO DIA', y);
+        doc.autoTable({
+            ...estiloDetalhe,
+            startY: y,
+            head: cabecalhoDetalhe('Descrição'),
+            body: ordenar(outrasEntradas).map(linhaDetalhe),
+            foot: [[...vazioAntes, 'Total', '', '', '', '', '', formatarMoeda(somar(outrasEntradas))]],
+            columnStyles: colunasDetalhe(COR.verde)
+        });
+        y = doc.lastAutoTable.finalY + 8;
+    }
+    y = tituloSecao(`${periodo ? 'PAGAMENTOS DO PERÍODO' : 'PAGAMENTOS DO DIA'} (${pagamentos.length})`, y);
+    const jurosPagos = pagamentos.reduce((acc, m) => acc + Number(m.valor_juros || 0), 0);
+    doc.autoTable({
+        ...estiloDetalhe,
+        startY: y,
+        head: cabecalhoDetalhe('Favorecido'),
+        body: pagamentos.length ? ordenar(pagamentos).map(linhaDetalhe) : [[{ content: 'Nenhum pagamento.', colSpan: 7 + deslocamento, styles: { textColor: 120 } }]],
+        foot: [[...vazioAntes, 'Total dos pagamentos', '', '', '', '', jurosPagos ? formatarMoeda(jurosPagos) : '', formatarMoeda(somar(pagamentos))]],
+        columnStyles: colunasDetalhe(COR.vermelho)
     });
 
     // Rodapé com numeração em todas as páginas
@@ -1653,7 +1703,7 @@ function gerarPDF(periodo = periodoDoRelatorio()) {
         doc.setTextColor(120);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7);
-        doc.text('Luca Gerencial · Tesouraria · estornos não aparecem neste relatório · os juros já estão somados na coluna Saída', margem, altura - 5);
+        doc.text('Luca Gerencial · Tesouraria · estornos não aparecem neste relatório · o valor pago já inclui os juros', margem, altura - 5);
         doc.text(`Página ${p} de ${totalPaginas}`, largura - margem, altura - 5, { align: 'right' });
     }
 
