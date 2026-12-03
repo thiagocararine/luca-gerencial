@@ -371,6 +371,7 @@ router.get('/movimentos', authenticateToken, checkPerm('tesouraria_view'), async
              ORDER BY m.data_lancamento DESC`,
             [data]
         );
+        await anexarPartesVeiculos(movimentos);
         res.json(movimentos);
     } catch (error) {
         console.error('Erro ao buscar movimentos:', error);
@@ -386,6 +387,8 @@ router.post('/movimentos', authenticateToken, checkPerm('tesouraria_oper'), asyn
     const { natureza = 'normal', sem_classificacao } = req.body;
     let litros = null;
     let odometro = null;
+    let partesVeiculo = [];
+    let connection;
     const { userId, nome: nomeUsuario } = req.user;
 
     if (!id_conta || !data_movimento || !tipo || !valor || !descricao) {
@@ -411,8 +414,14 @@ router.post('/movimentos', authenticateToken, checkPerm('tesouraria_oper'), asyn
             const classificacao = await validarClassificacao(grupo_despesa, tipo_despesa, id_veiculo);
             if (classificacao.erro) return res.status(400).json({ error: classificacao.erro });
             ({ grupo: grupo_despesa, tipo: tipo_despesa } = classificacao);
-            // Grupo que pede veículo (Combustível, Manutenção): escolher o veículo ou "sem veículo" (0).
-            if (classificacao.exige_veiculo) {
+            // Grupo que pede veículo (Combustível, Manutenção): escolher o veículo, "sem veículo" (0)
+            // ou dividir o valor entre vários veículos (veiculos_partes).
+            if (classificacao.exige_veiculo && Array.isArray(req.body.veiculos_partes) && req.body.veiculos_partes.length) {
+                const validado = await validarPartesVeiculos(req.body.veiculos_partes, valor, ehGrupoCombustivel(grupo_despesa));
+                if (validado.erro) return res.status(400).json({ error: validado.erro });
+                partesVeiculo = validado.partes;
+                id_veiculo = 0;
+            } else if (classificacao.exige_veiculo) {
                 if (id_veiculo === undefined || id_veiculo === null || id_veiculo === '') {
                     return res.status(400).json({ error: `${grupo_despesa}: selecione o veículo (ou "Sem veículo").` });
                 }
@@ -425,7 +434,10 @@ router.post('/movimentos', authenticateToken, checkPerm('tesouraria_oper'), asyn
             id_veiculo = data_despesa = numero_nf = grupo_despesa = tipo_despesa = valor_juros = null;
         }
 
-        const [result] = await gerencialPool.query(
+        // O pagamento e as partes por veículo entram juntos (ou nenhum dos dois).
+        connection = await gerencialPool.getConnection();
+        await connection.beginTransaction();
+        const [result] = await connection.query(
             `INSERT INTO tesouraria_movimentos
                 (id_conta, id_centro_custo, id_veiculo, litros, odometro, data_movimento, data_despesa, numero_nf, grupo_despesa, tipo_despesa, tipo, natureza, valor, valor_juros, descricao, favorecido, forma_pagamento, origem, id_usuario_lancamento, nome_usuario_lancamento)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
@@ -435,12 +447,99 @@ router.post('/movimentos', authenticateToken, checkPerm('tesouraria_oper'), asyn
                 userId, nomeUsuario
             ]
         );
+        if (partesVeiculo.length) await gravarPartesVeiculos(connection, result.insertId, partesVeiculo);
+        await connection.commit();
         res.status(201).json({ message: 'Lançamento registrado com sucesso!', id: result.insertId });
     } catch (error) {
+        if (connection) await connection.rollback().catch(() => {});
         console.error('Erro ao lançar movimento:', error);
         res.status(500).json({ error: 'Erro interno ao registrar o lançamento.' });
+    } finally {
+        if (connection) connection.release();
     }
 });
+
+// --- DIVISÃO DE UM PAGAMENTO ENTRE VÁRIOS VEÍCULOS ---
+// Ex.: peças de carros diferentes numa nota só. O pagamento continua um lançamento só, com
+// id_veiculo = 0 (sem veículo único); cada parte (veículo, peça, valor) fica em
+// tesouraria_movimento_veiculos e a soma das partes é o valor do pagamento.
+
+const MAX_PARTES_VEICULO = 30;
+
+const ehGrupoCombustivel = grupo => nomeComparavel(grupo) === 'COMBUSTIVEL';
+
+const textoMoeda = v =>Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Valida as partes contra o valor do pagamento. Litros só em combustível.
+async function validarPartesVeiculos(partes, total, combustivel) {
+    if (!Array.isArray(partes) || partes.length < 2) return { erro: 'Para dividir entre veículos, informe pelo menos 2 partes.' };
+    if (partes.length > MAX_PARTES_VEICULO) return { erro: `No máximo ${MAX_PARTES_VEICULO} partes por pagamento.` };
+    const lidas = [];
+    for (const [i, p] of partes.entries()) {
+        const idVeiculo = Number(p && p.id_veiculo);
+        if (!(idVeiculo > 0)) return { erro: `Parte ${i + 1}: escolha o veículo.` };
+        const valor = centavos(p.valor);
+        if (!(valor > 0)) return { erro: `Parte ${i + 1}: o valor precisa ser maior que zero.` };
+        const lido = lerLitrosKm({ litros: combustivel ? p.litros : null, odometro: p.odometro });
+        if (lido.erro) return { erro: `Parte ${i + 1}: ${lido.erro}` };
+        lidas.push({
+            id_veiculo: idVeiculo, valor,
+            descricao: String(p.descricao ?? '').trim().slice(0, 200) || null,
+            litros: lido.litros, odometro: lido.odometro
+        });
+    }
+    const soma = centavos(lidas.reduce((acc, p) => acc + p.valor, 0));
+    if (Math.abs(soma - centavos(total)) > 0.004) {
+        return { erro: `As partes somam R$ ${textoMoeda(soma)}, mas o pagamento é R$ ${textoMoeda(total)}.` };
+    }
+    const ids = [...new Set(lidas.map(p => p.id_veiculo))];
+    const [existem] = await gerencialPool.query('SELECT id FROM veiculos WHERE id IN (?)', [ids]);
+    if (existem.length !== ids.length) return { erro: 'Veículo não encontrado.' };
+    return { partes: lidas };
+}
+
+// Troca as partes do pagamento (lista vazia = desfaz a divisão; sem a tabela criada, não há o que desfazer).
+async function gravarPartesVeiculos(connection, idMovimento, partes) {
+    try {
+        await connection.query('DELETE FROM tesouraria_movimento_veiculos WHERE id_movimento = ?', [idMovimento]);
+    } catch (err) {
+        if (err.code === 'ER_NO_SUCH_TABLE' && !partes.length) return;
+        throw err;
+    }
+    for (const p of partes) {
+        await connection.query(
+            `INSERT INTO tesouraria_movimento_veiculos (id_movimento, id_veiculo, descricao, valor, litros, odometro)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [idMovimento, p.id_veiculo, p.descricao, p.valor, p.litros, p.odometro]
+        );
+    }
+}
+
+// Põe em cada movimento a lista veiculos_partes (com a placa). Tolera a tabela ainda não criada.
+async function anexarPartesVeiculos(movimentos) {
+    movimentos.forEach(m => { m.veiculos_partes = []; });
+    const ids = movimentos.filter(m => Number(m.id_veiculo) === 0).map(m => m.id);
+    if (!ids.length) return;
+    try {
+        const [partes] = await gerencialPool.query(
+            `SELECT p.id_movimento, p.id_veiculo, p.descricao, p.valor, p.litros, p.odometro, v.placa, v.modelo
+             FROM tesouraria_movimento_veiculos p
+             LEFT JOIN veiculos v ON v.id = p.id_veiculo
+             WHERE p.id_movimento IN (?) ORDER BY p.id`,
+            [ids]
+        );
+        const porMovimento = new Map(movimentos.map(m => [m.id, m]));
+        partes.forEach(p => {
+            const m = porMovimento.get(p.id_movimento);
+            if (m) m.veiculos_partes.push({
+                id_veiculo: p.id_veiculo, placa: p.placa, modelo: p.modelo, descricao: p.descricao,
+                valor: Number(p.valor), litros: p.litros !== null ? Number(p.litros) : null, odometro: p.odometro
+            });
+        });
+    } catch (err) {
+        if (err.code !== 'ER_NO_SUCH_TABLE') throw err;
+    }
+}
 
 // Veículo de um pagamento: id > 0; 0 = "sem veículo" escolhido de propósito (galão, gerador...);
 // vazio = não informado.
@@ -1383,8 +1482,9 @@ router.post('/fechamento/puxar-pagamentos', authenticateToken, checkPerm('tesour
                 ? { grupo_despesa: manual.grupo_despesa, tipo_despesa: manual.tipo_despesa }
                 : aprendida;
             if (!cls) semClassificacao++;
+            let idNovo = null;
             try {
-                await connection.execute(
+                const [inserido] = await connection.execute(
                     `INSERT INTO tesouraria_movimentos
                         (id_conta, id_centro_custo, id_veiculo, litros, odometro, data_movimento, data_despesa, numero_nf, grupo_despesa, tipo_despesa,
                          tipo, valor, valor_juros, descricao, favorecido, origem, origem_ref, id_usuario_lancamento, nome_usuario_lancamento)
@@ -1400,6 +1500,7 @@ router.post('/fechamento/puxar-pagamentos', authenticateToken, checkPerm('tesour
                         String(t.ap_regist), userId, nomeUsuario
                     ]
                 );
+                idNovo = inserido.insertId;
                 total += Number(t.ap_valorb);
                 quantidade++;
             } catch (err) {
@@ -1407,6 +1508,14 @@ router.post('/fechamento/puxar-pagamentos', authenticateToken, checkPerm('tesour
                 continue;
             }
             if (manual) {
+                // O manual dividido entre veículos leva a divisão para o pagamento do ERP (mesmo valor).
+                if (Number(manual.id_veiculo) === 0) {
+                    try {
+                        await connection.execute('UPDATE tesouraria_movimento_veiculos SET id_movimento = ? WHERE id_movimento = ?', [idNovo, manual.id]);
+                    } catch (err) {
+                        if (err.code !== 'ER_NO_SUCH_TABLE') throw err;
+                    }
+                }
                 await registrarEstorno(connection, manual, userId, nomeUsuario);
                 unificados++;
             }
@@ -1590,14 +1699,16 @@ router.post('/fechamento/retirada/:id/cancelar', authenticateToken, checkPerm('t
 });
 
 // POST /api/tesouraria/fechamento/classificar
-// { ids, fornecedor, grupo_despesa, tipo_despesa, veiculos?: [{ id, id_veiculo, litros, odometro }] }
+// { ids, fornecedor, grupo_despesa, tipo_despesa,
+//   veiculos?: [{ id, id_veiculo, litros, odometro, partes?: [{ id_veiculo, descricao, valor, litros, odometro }] }] }
 // Classifica os pagamentos de um fornecedor e guarda a escolha para os próximos. Em grupo que pede
-// veículo (Combustível, Manutenção), cada pagamento leva o seu veículo (0 = sem veículo), que não
-// é aprendido: o mesmo posto abastece carros diferentes.
+// veículo (Combustível, Manutenção), cada pagamento leva o seu veículo (0 = sem veículo) ou é dividido
+// entre vários (partes). O veículo não é aprendido: o mesmo posto abastece carros diferentes.
 router.post('/fechamento/classificar', authenticateToken, checkPerm('tesouraria_oper'), async (req, res) => {
     const { ids, fornecedor, grupo_despesa, tipo_despesa } = req.body;
     if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ error: 'Nenhum pagamento informado.' });
 
+    let connection;
     try {
         const classificacao = await validarClassificacao(grupo_despesa, tipo_despesa, null);
         if (classificacao.erro) return res.status(400).json({ error: classificacao.erro });
@@ -1606,8 +1717,17 @@ router.post('/fechamento/classificar', authenticateToken, checkPerm('tesouraria_
         const dadosVeiculo = new Map();
         if (classificacao.exige_veiculo) {
             const porId = new Map((Array.isArray(req.body.veiculos) ? req.body.veiculos : []).map(v => [String(v.id), v]));
+            const [valores] = await gerencialPool.query('SELECT id, valor FROM tesouraria_movimentos WHERE id IN (?)', [ids.map(Number)]);
+            const valorPorId = new Map(valores.map(m => [String(m.id), m.valor]));
             for (const id of ids) {
                 const v = porId.get(String(id));
+                if (v && Array.isArray(v.partes) && v.partes.length) {
+                    if (!valorPorId.has(String(id))) return res.status(404).json({ error: 'Pagamento não encontrado.' });
+                    const validado = await validarPartesVeiculos(v.partes, valorPorId.get(String(id)), ehGrupoCombustivel(classificacao.grupo));
+                    if (validado.erro) return res.status(400).json({ error: validado.erro });
+                    dadosVeiculo.set(String(id), { idVeiculo: 0, litros: null, odometro: null, partes: validado.partes });
+                    continue;
+                }
                 const idVeiculo = v ? idVeiculoValido(v.id_veiculo) : null;
                 if (idVeiculo === null) {
                     return res.status(400).json({ error: `${classificacao.grupo}: escolha o veículo de cada pagamento (ou "Sem veículo").` });
@@ -1623,16 +1743,21 @@ router.post('/fechamento/classificar', authenticateToken, checkPerm('tesouraria_
             }
         }
 
+        connection = await gerencialPool.getConnection();
+        await connection.beginTransaction();
         let afetados = 0;
         for (const id of ids) {
             const d = dadosVeiculo.get(String(id)) || { idVeiculo: null, litros: null, odometro: null };
-            const [result] = await gerencialPool.query(
+            const [result] = await connection.query(
                 `UPDATE tesouraria_movimentos SET grupo_despesa = ?, tipo_despesa = ?, id_veiculo = ?, litros = ?, odometro = ?
                  WHERE id = ? AND tipo = 'saida' AND status = 'ativo' AND id_movimento_estornado IS NULL`,
                 [classificacao.grupo, classificacao.tipo, d.idVeiculo, d.litros, d.odometro, Number(id)]
             );
+            // Reclassificar troca a divisão anterior (ou desfaz, se agora não for dividido).
+            if (result.affectedRows) await gravarPartesVeiculos(connection, Number(id), d.partes || []);
             afetados += result.affectedRows;
         }
+        await connection.commit();
         const result = { affectedRows: afetados };
         const chave = normalizarChaveErp(fornecedor);
         if (chave) {
@@ -1644,8 +1769,11 @@ router.post('/fechamento/classificar', authenticateToken, checkPerm('tesouraria_
         }
         res.json({ message: `${result.affectedRows} pagamento(s) classificado(s).` });
     } catch (error) {
+        if (connection) await connection.rollback().catch(() => {});
         console.error('Erro ao classificar pagamentos:', error);
         res.status(500).json({ error: 'Erro interno ao classificar.' });
+    } finally {
+        if (connection) connection.release();
     }
 });
 

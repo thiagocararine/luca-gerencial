@@ -133,7 +133,14 @@ async function carregarVeiculos() {
         const res = await fetch(`${apiUrlBase}/logistica/veiculos`, { headers: apiHeaders() });
         if (!res.ok) throw new Error('Falha ao buscar veículos.');
         veiculosCache = await res.json();
-        document.getElementById('lanc-veiculo').innerHTML = opcoesVeiculos();
+        const selVeiculo = document.getElementById('lanc-veiculo');
+        selVeiculo.innerHTML = opcoesVeiculos({ dividir: true });
+        ligarDivisaoVeiculos(selVeiculo, {
+            getTotal: () => document.getElementById('lanc-valor').value,
+            getCombustivel: () => ehGrupoCombustivel(document.getElementById('lanc-grupo-despesa').value),
+            getTitulo: () => document.getElementById('lanc-descricao').value.trim()
+        });
+        selVeiculo.addEventListener('divisao-mudou', ajustarCamposVeiculoLancamento);
     } catch (err) {
         console.error('Erro ao carregar veículos:', err);
         veiculosCache = [];
@@ -141,11 +148,192 @@ async function carregarVeiculos() {
 }
 
 // Combustível e manutenção pedem o veículo; "Sem veículo" (0) para galão, gerador etc.
-function opcoesVeiculos() {
+// dividir: inclui "Vários veículos", para uma nota com peças/abastecimento de carros diferentes.
+function opcoesVeiculos({ dividir = false } = {}) {
     const ativos = veiculosCache.filter(v => !v.status || v.status === 'Ativo');
     return '<option value="">-- Selecione o veículo --</option>' +
         ativos.map(v => `<option value="${v.id}">${escapeHtml(v.placa)} · ${escapeHtml(v.modelo)}</option>`).join('') +
-        '<option value="0">Sem veículo (galão / outros)</option>';
+        '<option value="0">Sem veículo (galão / outros)</option>' +
+        (dividir ? `<option value="${OPCAO_DIVIDIR}">Vários veículos (dividir o valor)…</option>` : '');
+}
+
+// --- DIVIDIR UM PAGAMENTO ENTRE VEÍCULOS ---
+// O pagamento continua um só; cada parte (veículo, peça, valor) vai para o relatório do seu veículo.
+const OPCAO_DIVIDIR = 'dividir';
+
+function textoPartesVeiculo(partes) {
+    return partes.map(p => {
+        const v = veiculosCache.find(x => Number(x.id) === Number(p.id_veiculo));
+        return `${p.placa || (v ? v.placa : '?')} ${formatarMoeda(p.valor)}`;
+    }).join(' · ');
+}
+
+// Liga um <select> de veículo à divisão: ao escolher "Vários veículos" abre o editor; as partes
+// ficam em select.partesVeiculo e o resumo aparece logo abaixo (clicável para editar).
+// getTotal() devolve o valor do pagamento; getCombustivel() se pede litros.
+function ligarDivisaoVeiculos(select, { getTotal, getCombustivel = () => false, getTitulo = () => '', partesIniciais = null }) {
+    let resumo = select.parentElement.querySelector('.divisao-veiculos-resumo');
+    if (!resumo) {
+        resumo = document.createElement('button');
+        resumo.type = 'button';
+        resumo.className = 'divisao-veiculos-resumo hidden mt-1 w-full text-left text-[11px] text-amber-900 bg-amber-100 hover:bg-amber-200 rounded px-2 py-1';
+        select.insertAdjacentElement('afterend', resumo);
+    }
+    let anterior = select.value;
+    const mostrar = () => {
+        const partes = select.value === OPCAO_DIVIDIR ? (select.partesVeiculo || []) : [];
+        resumo.classList.toggle('hidden', partes.length === 0);
+        resumo.innerHTML = partes.length ? `<b>${partes.length} veículos:</b> ${escapeHtml(textoPartesVeiculo(partes))} <span class="underline">editar</span>` : '';
+        select.dispatchEvent(new CustomEvent('divisao-mudou', { bubbles: true }));
+    };
+    const editar = async () => {
+        const total = Number(getTotal());
+        if (!(total > 0)) {
+            dialogoAviso('Informe o valor total do pagamento antes de dividir.');
+            select.value = anterior === OPCAO_DIVIDIR ? anterior : '';
+            return mostrar();
+        }
+        const partes = await editarDivisaoVeiculos({ total, partes: select.partesVeiculo || [], combustivel: getCombustivel(), titulo: getTitulo() });
+        if (partes) select.partesVeiculo = partes;
+        else if (!(select.partesVeiculo && select.partesVeiculo.length)) select.value = anterior === OPCAO_DIVIDIR ? '' : anterior;
+        anterior = select.value;
+        mostrar();
+    };
+    if (partesIniciais && partesIniciais.length) {
+        select.partesVeiculo = partesIniciais.map(p => ({ ...p }));
+        select.value = OPCAO_DIVIDIR;
+        anterior = OPCAO_DIVIDIR;
+    }
+    select.addEventListener('change', () => {
+        if (select.value === OPCAO_DIVIDIR) editar();
+        else { anterior = select.value; mostrar(); }
+    });
+    resumo.addEventListener('click', editar);
+    mostrar();
+}
+
+// Partes a mandar para a API ([] quando o select não está em "Vários veículos").
+function partesDoSelect(select) {
+    if (!select || select.value !== OPCAO_DIVIDIR) return [];
+    return (select.partesVeiculo || []).map(p => ({
+        id_veiculo: p.id_veiculo, descricao: p.descricao || null, valor: p.valor,
+        litros: p.litros ?? null, odometro: p.odometro ?? null
+    }));
+}
+
+// Editor: uma linha por veículo (veículo, peça/descrição, litros*, KM, valor). Só salva quando a
+// soma bate com o total. Devolve as partes ou null (cancelou).
+function editarDivisaoVeiculos({ total, partes = [], combustivel = false, titulo = '' }) {
+    return new Promise(resolve => {
+        const cent = v => Math.round(Number(v || 0) * 100) / 100;
+        const ativos = veiculosCache.filter(v => !v.status || v.status === 'Ativo');
+        const opcoes = '<option value="">-- veículo --</option>' +
+            ativos.map(v => `<option value="${v.id}">${escapeHtml(v.placa)} · ${escapeHtml(v.modelo)}</option>`).join('');
+        const overlay = document.createElement('div');
+        overlay.className = 'fixed inset-0 bg-gray-900/60 z-[130] flex items-center justify-center p-4';
+        overlay.innerHTML = `
+            <div class="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[95vh] flex flex-col text-sm">
+                <div class="px-5 py-3 border-b border-gray-200">
+                    <h3 class="font-bold text-gray-800">Dividir entre veículos</h3>
+                    <p class="text-xs text-gray-500 break-words">Pagamento de <b>${formatarMoeda(total)}</b>${titulo ? ` · ${escapeHtml(titulo)}` : ''}. Informe o valor de cada veículo (ex.: a peça de cada carro).</p>
+                </div>
+                <div class="p-4 overflow-auto">
+                    <table class="w-full text-xs">
+                        <thead><tr class="text-[10px] uppercase text-gray-500">
+                            <th class="text-left py-1 pr-2">Veículo</th><th class="text-left py-1 pr-2">Peça / descrição <span class="normal-case font-normal">opc.</span></th>
+                            ${combustivel ? '<th class="text-right py-1 pr-2">Litros</th>' : ''}<th class="text-right py-1 pr-2">KM</th>
+                            <th class="text-right py-1 pr-2">Valor (R$)</th><th></th>
+                        </tr></thead>
+                        <tbody></tbody>
+                    </table>
+                    <div class="flex flex-wrap gap-2 mt-2">
+                        <button type="button" data-acao="adicionar" class="px-2 py-1 rounded bg-gray-100 hover:bg-gray-200 font-semibold">+ Adicionar veículo</button>
+                        <button type="button" data-acao="igual" class="px-2 py-1 rounded bg-gray-100 hover:bg-gray-200 font-semibold" title="Divide o total em partes iguais">Dividir igual</button>
+                        <button type="button" data-acao="resto" class="px-2 py-1 rounded bg-gray-100 hover:bg-gray-200 font-semibold" title="Põe o que falta na última linha">Falta na última linha</button>
+                    </div>
+                </div>
+                <div class="px-5 py-3 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                    <span data-campo="saldo" class="font-semibold"></span>
+                    <div class="flex gap-2">
+                        <button type="button" data-acao="cancelar" class="px-3 py-1.5 rounded bg-gray-100 hover:bg-gray-200 font-semibold">Cancelar</button>
+                        <button type="button" data-acao="salvar" class="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold disabled:opacity-40">Salvar divisão</button>
+                    </div>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const tbody = overlay.querySelector('tbody');
+        const saldoEl = overlay.querySelector('[data-campo="saldo"]');
+        const btnSalvar = overlay.querySelector('[data-acao="salvar"]');
+
+        const novaLinha = (p = {}) => {
+            const tr = document.createElement('tr');
+            tr.className = 'border-t border-gray-100';
+            tr.innerHTML = `
+                <td class="py-1 pr-2"><select class="dv-veiculo w-full min-w-[9rem] border border-gray-300 rounded p-1">${opcoes}</select></td>
+                <td class="py-1 pr-2"><input type="text" maxlength="200" class="dv-descricao w-full border border-gray-300 rounded p-1" placeholder="ex.: pastilha de freio"></td>
+                ${combustivel ? '<td class="py-1 pr-2"><input type="number" step="0.01" min="0" class="dv-litros w-20 border border-gray-300 rounded p-1 text-right" placeholder="opc."></td>' : ''}
+                <td class="py-1 pr-2"><input type="number" step="1" min="0" class="dv-km w-24 border border-gray-300 rounded p-1 text-right" placeholder="opc."></td>
+                <td class="py-1 pr-2"><input type="number" step="0.01" min="0" class="dv-valor w-28 border border-gray-300 rounded p-1 text-right" placeholder="0,00"></td>
+                <td class="py-1 text-right"><button type="button" data-acao="remover" class="text-gray-400 hover:text-red-600 px-1" title="Remover">✕</button></td>`;
+            tr.querySelector('.dv-veiculo').value = p.id_veiculo ? String(p.id_veiculo) : '';
+            tr.querySelector('.dv-descricao').value = p.descricao || '';
+            if (combustivel) tr.querySelector('.dv-litros').value = p.litros > 0 ? p.litros : '';
+            tr.querySelector('.dv-km').value = p.odometro > 0 ? p.odometro : '';
+            tr.querySelector('.dv-valor').value = p.valor > 0 ? cent(p.valor).toFixed(2) : '';
+            tbody.appendChild(tr);
+        };
+        const linhas = () => [...tbody.querySelectorAll('tr')];
+        const lerPartes = () => linhas().map(tr => ({
+            id_veiculo: Number(tr.querySelector('.dv-veiculo').value) || null,
+            placa: (veiculosCache.find(v => String(v.id) === tr.querySelector('.dv-veiculo').value) || {}).placa || null,
+            descricao: tr.querySelector('.dv-descricao').value.trim() || null,
+            litros: combustivel && tr.querySelector('.dv-litros').value !== '' ? Number(tr.querySelector('.dv-litros').value) : null,
+            odometro: tr.querySelector('.dv-km').value !== '' ? parseInt(tr.querySelector('.dv-km').value, 10) : null,
+            valor: cent(tr.querySelector('.dv-valor').value)
+        }));
+        const atualizar = () => {
+            const partesLidas = lerPartes();
+            const falta = cent(total - partesLidas.reduce((acc, p) => acc + p.valor, 0));
+            const completo = partesLidas.length >= 2 && partesLidas.every(p => p.id_veiculo && p.valor > 0);
+            saldoEl.className = `font-semibold ${falta === 0 ? 'text-green-700' : 'text-red-600'}`;
+            saldoEl.textContent = falta === 0 ? 'Divisão fecha com o total ✓'
+                : (falta > 0 ? `Falta distribuir ${formatarMoeda(falta)}` : `Passou ${formatarMoeda(-falta)} do total`);
+            btnSalvar.disabled = !(falta === 0 && completo);
+            btnSalvar.title = partesLidas.length < 2 ? 'Divida em pelo menos 2 veículos' : (!completo ? 'Escolha o veículo e o valor de cada linha' : '');
+        };
+        const fechar = valor => { overlay.remove(); resolve(valor); };
+
+        (partes.length ? partes : [{}, {}]).forEach(novaLinha);
+        atualizar();
+        tbody.addEventListener('input', atualizar);
+        tbody.addEventListener('change', atualizar);
+        overlay.addEventListener('click', e => {
+            const acao = e.target.closest('[data-acao]')?.dataset.acao;
+            if (!acao) return;
+            if (acao === 'adicionar') { novaLinha(); atualizar(); }
+            if (acao === 'remover') { e.target.closest('tr').remove(); atualizar(); }
+            if (acao === 'igual') {
+                const ls = linhas();
+                if (!ls.length) return;
+                const parte = Math.floor(total * 100 / ls.length) / 100;
+                ls.forEach((tr, i) => {
+                    tr.querySelector('.dv-valor').value = (i === ls.length - 1 ? cent(total - parte * (ls.length - 1)) : parte).toFixed(2);
+                });
+                atualizar();
+            }
+            if (acao === 'resto') {
+                const ls = linhas();
+                if (!ls.length) return;
+                const outros = ls.slice(0, -1).reduce((acc, tr) => acc + cent(tr.querySelector('.dv-valor').value), 0);
+                const resto = cent(total - outros);
+                ls[ls.length - 1].querySelector('.dv-valor').value = resto > 0 ? resto.toFixed(2) : '';
+                atualizar();
+            }
+            if (acao === 'cancelar') fechar(null);
+            if (acao === 'salvar' && !btnSalvar.disabled) fechar(lerPartes());
+        });
+        tbody.querySelector('.dv-veiculo').focus();
+    });
 }
 
 function grupoPedeVeiculo(nomeGrupo) {
@@ -202,8 +390,27 @@ function handleGrupoLancamentoChange() {
     preencherSelectTipos(document.getElementById('lanc-tipo-despesa'), nomeGrupo);
     const precisaVeiculo = grupoPedeVeiculo(nomeGrupo);
     document.getElementById('lanc-veiculo-wrap').classList.toggle('hidden', !precisaVeiculo);
-    document.querySelectorAll('.lanc-so-combustivel').forEach(el => el.classList.toggle('hidden', !ehGrupoCombustivel(nomeGrupo)));
     if (!precisaVeiculo) ['lanc-veiculo', 'lanc-litros', 'lanc-km'].forEach(id => { document.getElementById(id).value = ''; });
+    limparDivisaoSeNaoDividindo(document.getElementById('lanc-veiculo'));
+    ajustarCamposVeiculoLancamento();
+}
+
+// Dividido entre veículos: litros e KM vão em cada parte, não no pagamento.
+function ajustarCamposVeiculoLancamento() {
+    const dividindo = document.getElementById('lanc-veiculo').value === OPCAO_DIVIDIR;
+    const combustivel = ehGrupoCombustivel(document.getElementById('lanc-grupo-despesa').value);
+    document.querySelectorAll('.lanc-so-combustivel').forEach(el => el.classList.toggle('hidden', !combustivel || dividindo));
+    document.querySelectorAll('.lanc-km-wrap').forEach(el => el.classList.toggle('hidden', dividindo));
+    document.getElementById('lanc-veiculo').parentElement.classList.toggle('col-span-4', dividindo);
+    document.getElementById('lanc-veiculo').parentElement.classList.toggle('col-span-2', !dividindo);
+}
+
+// Select voltou para um veículo comum (ou foi limpo): esquece a divisão e atualiza o resumo.
+function limparDivisaoSeNaoDividindo(select) {
+    if (select && select.value !== OPCAO_DIVIDIR && select.partesVeiculo) {
+        select.partesVeiculo = null;
+        select.dispatchEvent(new Event('change'));
+    }
 }
 
 // Compara nomes sem acento e sem diferença de maiúsculas ("Combustivel" = "Combustível").
@@ -350,6 +557,7 @@ function renderTabelaMovimentos(movimentos) {
                 formatter: cell => {
                     const m = cell.getRow().getData();
                     const base = escapeHtml(cell.getValue() || '-');
+                    if ((m.veiculos_partes || []).length) return `${base} <span class="text-gray-400" title="Dividido entre veículos">· ${escapeHtml(textoPartesVeiculo(m.veiculos_partes))}</span>`;
                     return m.veiculo_placa ? `${base} <span class="text-gray-400">· ${escapeHtml(m.veiculo_placa)}</span>` : base;
                 }
             },
@@ -512,6 +720,7 @@ function abrirModalLancamento(modo) {
 
     ['lanc-conta', 'lanc-centro-custo', 'lanc-valor', 'lanc-juros', 'lanc-descricao', 'lanc-favorecido', 'lanc-veiculo', 'lanc-litros', 'lanc-km',
         'lanc-numero-nf', 'lanc-data-despesa', 'lanc-grupo-despesa'].forEach(id => { document.getElementById(id).value = ''; });
+    limparDivisaoSeNaoDividindo(document.getElementById('lanc-veiculo'));
 
     document.querySelectorAll('#modal-lancamento .campo-saida').forEach(el => el.classList.toggle('hidden', modo !== 'saida'));
     if (modo === 'saida') handleGrupoLancamentoChange();
@@ -553,6 +762,7 @@ async function salvarLancamento() {
         id_veiculo: ehSaida ? valorCampo('lanc-veiculo') : null,
         litros: ehSaida ? valorCampo('lanc-litros') : null,
         odometro: ehSaida ? valorCampo('lanc-km') : null,
+        veiculos_partes: ehSaida ? partesDoSelect(document.getElementById('lanc-veiculo')) : [],
         numero_nf: ehSaida ? valorCampo('lanc-numero-nf') : null,
         data_despesa: ehSaida ? valorCampo('lanc-data-despesa') : null,
         favorecido: ehSaida ? valorCampo('lanc-favorecido') : null
@@ -564,7 +774,13 @@ async function salvarLancamento() {
     if (ehSaida && !payload.grupo_despesa) {
         return dialogoAviso('Selecione o grupo de despesa.');
     }
-    if (ehSaida && grupoPedeVeiculo(payload.grupo_despesa) && payload.id_veiculo === null) {
+    if (payload.veiculos_partes.length) {
+        // Dividido: o veículo e os litros/KM vão em cada parte.
+        payload.id_veiculo = payload.litros = payload.odometro = null;
+    } else if (payload.id_veiculo === OPCAO_DIVIDIR) {
+        return dialogoAviso('Divida o valor entre os veículos (ou escolha um veículo só).');
+    }
+    if (ehSaida && grupoPedeVeiculo(payload.grupo_despesa) && payload.id_veiculo === null && !payload.veiculos_partes.length) {
         return dialogoAviso(`${payload.grupo_despesa}: selecione o veículo (ou "Sem veículo").`);
     }
     if (ehSaida && payload.valor_juros && payload.valor_juros >= payload.valor) {
