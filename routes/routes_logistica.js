@@ -2040,7 +2040,8 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
         
         let conditions = ["em.tipo_movimento = 'Saída'", "em.status = 'Ativo'"];
         const params = [];
-        const pageLimit = parseInt(limit) || 1000;
+        // Sem limite informado (tela e PDF), traz o período inteiro para o resumo por filial fechar.
+        const pageLimit = parseInt(limit) || 20000;
 
         if (filial) { conditions.push("em.id_filial = ?"); params.push(filial); }
         if (dataInicio) { conditions.push("em.data_movimento >= ?"); params.push(dataInicio); }
@@ -2048,11 +2049,12 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
         
         const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
-        // Abastecimentos pagos com o dinheiro do caixa das lojas (módulo de despesas, combustível
-        // com veículo). A filial é a do veículo; litros e KM só quando a loja informou.
-        const condicoesLoja = ["d.dsp_status = 1", "d.dsp_natureza = 'despesa'", "d.id_veiculo IS NOT NULL"];
+        // Combustível pago com o dinheiro do caixa das lojas (módulo de despesas), com ou sem veículo.
+        // Com veículo, a filial é a do veículo; sem veículo (a tela das lojas não pede), é a loja que
+        // pagou. Litros e KM só quando a loja informou.
+        const condicoesLoja = ["d.dsp_status = 1", "d.dsp_natureza = 'despesa'", "d.dsp_grupo LIKE 'Combust%'"];
         const paramsLoja = [];
-        if (filial) { condicoesLoja.push("v.id_filial = ?"); paramsLoja.push(filial); }
+        if (filial) { condicoesLoja.push("COALESCE(v.id_filial, pl.ID) = ?"); paramsLoja.push(filial); }
         if (dataInicio) { condicoesLoja.push("d.dsp_datadesp >= ?"); paramsLoja.push(dataInicio); }
         if (dataFim) { condicoesLoja.push("d.dsp_datadesp <= ?"); paramsLoja.push(dataFim); }
 
@@ -2074,7 +2076,8 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
                     v.placa,
                     v.modelo,
                     p.NOME_PARAMETRO as nome_filial,
-                    'Posto interno' as origem
+                    'Posto interno' as origem,
+                    NULL as descricao
                 FROM estoque_movimentos em
                 LEFT JOIN veiculos v ON em.id_veiculo = v.id
                 LEFT JOIN parametro p ON em.id_filial = p.ID
@@ -2089,11 +2092,13 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
                     d.dsp_valordsp,
                     v.placa,
                     v.modelo,
-                    p.NOME_PARAMETRO,
-                    'Caixa da loja'
+                    COALESCE(p.NOME_PARAMETRO, pl.NOME_PARAMETRO, d.dsp_filial),
+                    'Caixa da loja',
+                    d.dsp_descricao
                 FROM despesa_caixa d
-                JOIN veiculos v ON v.id = d.id_veiculo
+                LEFT JOIN veiculos v ON v.id = d.id_veiculo
                 LEFT JOIN parametro p ON p.ID = v.id_filial
+                LEFT JOIN parametro pl ON pl.COD_PARAMETRO = 'Unidades' AND pl.NOME_PARAMETRO = d.dsp_filial
                 WHERE ${condicoesLoja.join(' AND ')}
                 UNION ALL
                 SELECT
@@ -2105,7 +2110,8 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
                     v.placa,
                     v.modelo,
                     p.NOME_PARAMETRO,
-                    'Tesouraria'
+                    'Tesouraria',
+                    m.descricao COLLATE utf8mb4_unicode_ci
                 FROM tesouraria_movimentos m
                 JOIN veiculos v ON v.id = m.id_veiculo
                 LEFT JOIN parametro p ON p.ID = v.id_filial

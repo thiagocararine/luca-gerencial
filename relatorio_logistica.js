@@ -203,8 +203,8 @@ async function exportarRelatorioLogisticaHTML() {
 
                     return `<tr>
                         <td class="text-center">${new Date(item.data_movimento).toLocaleDateString('pt-BR', {timeZone: 'UTC'})}</td>
-                        <td>${item.nome_filial}</td>
-                        <td>${item.modelo ? `${item.modelo} (${item.placa})` : 'Galão'}${item.origem && item.origem !== 'Posto interno' ? ` · ${item.origem.toLowerCase()}` : ''}</td>
+                        <td>${escHtmlRel(item.nome_filial)}</td>
+                        <td>${rotuloVeiculoAbastecimento(item)}${item.origem && item.origem !== 'Posto interno' ? ` · ${escHtmlRel(item.origem.toLowerCase())}` : ''}</td>
                         <td class="text-right">${quantidade ? quantidade.toFixed(2) : '-'}</td>
                         <td class="text-right">${valorUnit ? valorUnit.toLocaleString('pt-BR', {minimumFractionDigits:2}) : '-'}</td>
                         <td class="text-right font-bold">${custo.toLocaleString('pt-BR', {minimumFractionDigits:2})}</td>
@@ -269,6 +269,11 @@ async function exportarRelatorioLogisticaHTML() {
                 <span><strong>USUARIO:</strong> ${userName}</span>
             </div>
 
+            ${reportType === 'abastecimento' ? `
+            <div style="font-weight:bold; font-size:11px; margin-top:4px;">RESUMO POR FILIAL</div>
+            ${tabelaResumoAbastecimento(data, { table: '', th: '', td: '', tdNum: 'text-right', foot: 'font-bold' })}
+            <div style="font-size:9px;">* LITROS SO QUANDO INFORMADOS. COMBUSTIVEL DO CAIXA DA LOJA SEM VEICULO ENTRA NA FILIAL DA LOJA QUE PAGOU.</div>
+            <div style="font-weight:bold; font-size:11px; margin-top:8px;">DETALHE</div>` : ''}
             <table>
                 <thead>${headHtml}</thead>
                 <tbody>${bodyHtml}</tbody>
@@ -375,7 +380,8 @@ async function generateReport() {
     if (comRastreador && !document.getElementById('filter-rastreador').disabled) apiUrl += `rastreador=true&`;
     if (startDate && !document.getElementById('filter-date-range').disabled) apiUrl += `dataInicio=${startDate.toISOString().slice(0, 10)}&`;
     if (endDate && !document.getElementById('filter-date-range').disabled) apiUrl += `dataFim=${endDate.toISOString().slice(0, 10)}&`;
-    if (limit) apiUrl += `limit=${limit}&`;
+    // Abastecimento: o resumo por filial precisa do período inteiro; o limite vale só para as linhas do detalhe.
+    if (limit && reportType !== 'abastecimento') apiUrl += `limit=${limit}&`;
 
     try {
         const response = await fetch(apiUrl, { headers: { 'Authorization': `Bearer ${getToken()}` } });
@@ -399,7 +405,7 @@ async function generateReport() {
                 renderVehicleExpenseReport(data.expenses, resultsArea); 
                 break;
             case 'abastecimento':
-                renderAbastecimentoReport(data, resultsArea);
+                renderAbastecimentoReport(data, resultsArea, parseInt(limit, 10) || 0);
                 break;
             default:
                  resultsArea.innerHTML = '<p class="text-center text-red-500 p-8">Tipo de relatório inválido.</p>';
@@ -636,12 +642,22 @@ function getToken() { return localStorage.getItem('lucaUserToken'); }
 function getUserData() { const token = getToken(); if (!token) return null; try { return JSON.parse(atob(token.split('.')[1])); } catch (e) { return null; } }
 function logout() { localStorage.removeItem('lucaUserToken'); window.location.href = 'login.html';}
 
-function renderAbastecimentoReport(data, container) {
+function renderAbastecimentoReport(data, container, limiteDetalhe = 0) {
     if (data.length === 0) {
         container.innerHTML = '<p class="text-center text-gray-500 p-8 bg-white rounded-lg shadow">Nenhum abastecimento encontrado para os filtros selecionados.</p>';
         return;
     }
-    container.innerHTML = '';
+    container.innerHTML = `
+        <div class="bg-white rounded-lg shadow p-4 mb-4">
+            <h3 class="font-semibold text-gray-700 mb-2">Resumo por filial</h3>
+            <div class="overflow-x-auto">
+                ${tabelaResumoAbastecimento(data, {
+                    table: 'min-w-full text-sm', th: 'px-3 py-2 font-medium text-gray-500 bg-gray-50',
+                    td: 'px-3 py-1.5 text-black', tdNum: 'px-3 py-1.5 text-right text-black', foot: 'bg-gray-100 font-bold'
+                })}
+            </div>
+            <p class="text-xs text-gray-500 mt-2">* Litros só quando informados. O combustível pago no caixa da loja sem veículo entra na filial da loja que pagou.</p>
+        </div>`;
     const table = document.createElement('table');
     table.className = 'min-w-full divide-y divide-gray-200 text-sm bg-white rounded-lg shadow';
     table.innerHTML = `
@@ -671,7 +687,8 @@ function renderAbastecimentoReport(data, container) {
     let totalLitros = 0;
     let totalCusto = 0;
 
-    data.forEach(item => {
+    const linhasDetalhe = limiteDetalhe > 0 ? data.slice(0, limiteDetalhe) : data;
+    linhasDetalhe.forEach(item => {
         const tr = tbody.insertRow();
         const quantidade = parseFloat(item.quantidade) || 0;
         // NOVA LÓGICA: Lê o custo_total e o valor_unitario reais do banco
@@ -684,12 +701,14 @@ function renderAbastecimentoReport(data, container) {
         const odometroFmt = item.odometro_no_momento ? item.odometro_no_momento.toLocaleString('pt-BR') : 'N/A';
         // Abastecimento pago no caixa da loja (módulo de despesas): litros só quando a loja informou.
         const origemFmt = item.origem && item.origem !== 'Posto interno'
-            ? ` <span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">${item.origem.toLowerCase()}</span>` : '';
-        const veiculoFmt = (item.modelo ? `${item.modelo} (${item.placa})` : 'Galão') + origemFmt;
+            ? ` <span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">${escHtmlRel(item.origem.toLowerCase())}</span>` : '';
+        const descricaoFmt = item.descricao && item.origem !== 'Posto interno'
+            ? `<div class="text-xs text-gray-500">${escHtmlRel(item.descricao)}</div>` : '';
+        const veiculoFmt = rotuloVeiculoAbastecimento(item) + origemFmt + descricaoFmt;
         
         tr.innerHTML = `
             <td class="px-4 py-2 text-black">${new Date(item.data_movimento).toLocaleDateString('pt-BR', {timeZone: 'UTC'})}</td>
-            <td class="px-4 py-2 text-black">${item.nome_filial}</td>
+            <td class="px-4 py-2 text-black">${escHtmlRel(item.nome_filial)}</td>
             <td class="px-4 py-2 text-black">${veiculoFmt}</td>
             <td class="px-4 py-2 text-right text-black">${quantidade ? quantidade.toFixed(2) : '-'}</td>
             <td class="px-4 py-2 text-right text-black">${valorUnitario ? valorUnitario.toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'}) : '-'}</td>
@@ -701,4 +720,77 @@ function renderAbastecimentoReport(data, container) {
     table.querySelector('#total-litros').textContent = `${totalLitros.toFixed(2)} L`;
     table.querySelector('#total-custo').textContent = totalCusto.toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'});
     container.appendChild(table);
+    if (linhasDetalhe.length < data.length) {
+        const aviso = document.createElement('p');
+        aviso.className = 'text-xs text-gray-500 mt-2 text-center';
+        aviso.textContent = `Mostrando ${linhasDetalhe.length} de ${data.length} abastecimentos (totais acima só destas linhas). O resumo por filial e o PDF consideram todos.`;
+        container.appendChild(aviso);
+    }
 }
+
+// --- Abastecimento: quadro Filial × Origem e rótulo do veículo ---
+
+const ORIGENS_ABASTECIMENTO = ['Posto interno', 'Caixa da loja', 'Tesouraria'];
+
+function escHtmlRel(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function moedaRel(v) {
+    return Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Sem veículo: no posto interno é galão; no caixa da loja/tesouraria a loja não informou o veículo.
+function rotuloVeiculoAbastecimento(item) {
+    if (item.modelo) return `${escHtmlRel(item.modelo)} (${escHtmlRel(item.placa)})`;
+    return item.origem && item.origem !== 'Posto interno' ? 'Sem veículo informado' : 'Galão';
+}
+
+function resumoAbastecimentoPorFilial(data) {
+    const porFilial = {};
+    const totais = { total: 0, litros: 0 };
+    ORIGENS_ABASTECIMENTO.forEach(o => { totais[o] = 0; });
+    data.forEach(item => {
+        const nome = item.nome_filial || 'Sem filial';
+        const origem = ORIGENS_ABASTECIMENTO.includes(item.origem) ? item.origem : 'Posto interno';
+        const custo = parseFloat(item.custo_total || item.custo_estimado || 0) || 0;
+        const litros = parseFloat(item.quantidade) || 0;
+        if (!porFilial[nome]) {
+            porFilial[nome] = { nome, total: 0, litros: 0 };
+            ORIGENS_ABASTECIMENTO.forEach(o => { porFilial[nome][o] = 0; });
+        }
+        porFilial[nome][origem] += custo;
+        porFilial[nome].total += custo;
+        porFilial[nome].litros += litros;
+        totais[origem] += custo;
+        totais.total += custo;
+        totais.litros += litros;
+    });
+    const filiais = Object.values(porFilial).sort((a, b) => b.total - a.total);
+    return { filiais, totais };
+}
+
+// Tabela HTML do quadro. classes = { table, th, td, tdNum, foot } para servir à tela e ao PDF.
+function tabelaResumoAbastecimento(data, classes) {
+    const { filiais, totais } = resumoAbastecimentoPorFilial(data);
+    const c = classes;
+    const linha = (rotulo, o, ehTotal) => `
+        <tr${ehTotal ? ` class="${c.foot}"` : ''}>
+            <td class="${c.td}">${escHtmlRel(rotulo)}</td>
+            ${ORIGENS_ABASTECIMENTO.map(org => `<td class="${c.tdNum}">${o[org] ? moedaRel(o[org]) : '-'}</td>`).join('')}
+            <td class="${c.tdNum}" style="font-weight:bold">${moedaRel(o.total)}</td>
+            <td class="${c.tdNum}">${o.litros ? o.litros.toFixed(2) + ' L' : '-'}</td>
+        </tr>`;
+    return `
+        <table class="${c.table}">
+            <thead><tr>
+                <th class="${c.th}" style="text-align:left">Filial</th>
+                ${ORIGENS_ABASTECIMENTO.map(org => `<th class="${c.th}" style="text-align:right">${org} (R$)</th>`).join('')}
+                <th class="${c.th}" style="text-align:right">Total (R$)</th>
+                <th class="${c.th}" style="text-align:right">Litros*</th>
+            </tr></thead>
+            <tbody>${filiais.map(f => linha(f.nome, f, false)).join('')}</tbody>
+            <tfoot>${linha('TOTAL', totais, true)}</tfoot>
+        </table>`;
+}
+
