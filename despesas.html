@@ -201,6 +201,12 @@
                     <label for="modal-grupo-despesa" class="block mb-2 text-sm font-medium text-gray-900">Grupo da Despesa</label>
                     <select id="modal-grupo-despesa" required class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5" disabled></select>
                 </div>
+                <div id="modal-funcionario-group" class="hidden relative">
+                    <label for="modal-funcionario" class="block mb-2 text-sm font-medium text-gray-900">Funcionário</label>
+                    <input type="text" id="modal-funcionario" autocomplete="off" placeholder="Digite parte do nome..." class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5">
+                    <div id="modal-funcionario-lista" class="hidden absolute z-10 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-64 overflow-y-auto text-sm"></div>
+                    <p id="modal-funcionario-ajuda" class="text-xs text-gray-500 mt-1">Para quem foi o pagamento (dobra, passagem, diária...).</p>
+                </div>
                 <button type="submit" class="w-full text-white bg-indigo-600 hover:bg-indigo-700 focus:ring-4 focus:outline-none focus:ring-indigo-300 font-medium rounded-lg text-sm px-5 py-2.5 text-center">Salvar Despesa</button>
             </form>
         </div>
@@ -347,7 +353,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/litepicker/dist/litepicker.js"></script>
-    <script defer src="despesas.js?v=f1af187a"></script>
+    <script defer src="despesas.js?v=6cb2c6b2"></script>
     <script src="assets/global.js?v=67c596aa"></script>
     <script src="assets/sidebar.js?v=2935cebd"></script>
 </body>

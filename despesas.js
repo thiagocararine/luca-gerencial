@@ -180,6 +180,10 @@ function setupEventListeners() {
     document.getElementById('clear-filter-button')?.addEventListener('click', () => { currentPage = 1; clearFilters(); });
     document.getElementById('form-despesa-modal')?.addEventListener('submit', handleFormSubmit);
     document.getElementById('modal-tipo-despesa')?.addEventListener('change', handleTipoDespesaChange);
+    document.getElementById('modal-tipo-despesa')?.addEventListener('change', atualizarCampoFuncionario);
+    document.getElementById('modal-grupo-despesa')?.addEventListener('change', atualizarCampoFuncionario);
+    document.getElementById('modal-filial')?.addEventListener('change', atualizarCampoFuncionario);
+    configurarCampoFuncionario();
     document.getElementById('filter-tipo')?.addEventListener('change', handleFilterTipoChange);
     document.getElementById('open-resumo-modal-btn')?.addEventListener('click', gerarResumoDinamico);
     document.getElementById('close-resumo-modal-btn')?.addEventListener('click', () => { document.getElementById('resumo-dinamico-modal').classList.add('hidden'); });
@@ -258,6 +262,14 @@ async function handleFormSubmit(event) {
         alert('Todos os campos são obrigatórios.');
         return;
     }
+    if (campoFuncionarioAtivo()) {
+        if (!funcionarioSelecionado) {
+            alert('Escolha o funcionário na lista (digite parte do nome). Se não estiver, escolha "Não está na lista".');
+            document.getElementById('modal-funcionario').focus();
+            return;
+        }
+        if (funcionarioSelecionado.id > 0) novaDespesa.id_funcionario = funcionarioSelecionado.id;
+    }
     
     try {
         const response = await fetch(despesasApiUrl, {
@@ -297,7 +309,7 @@ function renderTable(despesas) {
                 <td class="px-4 py-3">${despesa.dsp_status === 1 ? `<button class="cancel-btn" data-id="${despesa.ID}" title="Cancelar esta despesa">Cancelar</button>` : ''}</td>
                 <td class="px-4 py-3 whitespace-nowrap"><span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${statusClass}">${statusText}</span></td>
                 <td class="px-4 py-3 whitespace-nowrap">${dataDespesaFmt}</td>
-                <td class="px-4 py-3" title="${descricao}">${descricao}</td>
+                <td class="px-4 py-3" title="${descricao}">${descricao}${seloFuncionario(despesa)}</td>
                 <td class="px-4 py-3 text-right whitespace-nowrap">${valorFmt}</td>
                 <td class="px-4 py-3">${despesa.dsp_tipo || ''}</td>
                 <td class="px-4 py-3">${despesa.dsp_grupo || ''}</td>
@@ -598,6 +610,8 @@ function closeModal() {
     const grupoSelect = document.getElementById('modal-grupo-despesa');
     grupoSelect.innerHTML = '<option value="">-- Selecione um Tipo primeiro --</option>';
     grupoSelect.disabled = true;
+    limparCampoFuncionario();
+    document.getElementById('modal-funcionario-group').classList.add('hidden');
 }
 
 function clearFilters() {
@@ -704,7 +718,7 @@ function renderDespesasAsCards(despesas) {
         card.innerHTML = `
             <div class="flex justify-between items-start">
                 <div>
-                    <p class="font-bold text-gray-800 break-words">${despesa.dsp_descricao}</p>
+                    <p class="font-bold text-gray-800 break-words">${despesa.dsp_descricao}${seloFuncionario(despesa)}</p>
                     <p class="text-sm text-gray-600">${despesa.dsp_grupo} / ${despesa.dsp_tipo}</p>
                 </div>
                 <span class="px-2 py-1 text-xs font-semibold rounded-full ${statusClass}">${statusText}</span>
@@ -934,4 +948,153 @@ async function gerarResumoDinamico() {
         content.innerHTML = `<div class="text-center p-8 text-red-500"><i data-feather="alert-triangle" class="w-12 h-12 mx-auto mb-3"></i><p class="font-bold">Erro ao gerar tabela: ${error.message}</p></div>`;
         if(typeof feather !== 'undefined') feather.replace();
     }
+}
+
+// ==========================================================
+//   CAMPO "FUNCIONÁRIO" (dobra, passagem, diária...): busca por parte do nome
+// ==========================================================
+
+const GRUPOS_PESSOAL = ['PESSOAL', 'TRANSPORTE PESSOAL'];
+const cacheFuncionarios = {};       // por filial: { disponivel, funcionarios }
+let funcionarioSelecionado = null;  // { id, nome } — id 0 = "não está na lista"
+let opcoesFuncionarioVisiveis = [];
+let indiceFuncionarioAtivo = -1;
+
+const normalizarTexto = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+const escHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function seloFuncionario(despesa) {
+    return despesa.funcionario_nome
+        ? ` <span class="ml-1 inline-block text-[11px] font-semibold bg-indigo-50 text-indigo-700 rounded px-1.5">${escHtml(despesa.funcionario_nome)}</span>`
+        : '';
+}
+
+function filialDoLancamento() {
+    return privilegedRoles.includes(getUserProfile()) ? document.getElementById('modal-filial').value : getUserFilial();
+}
+
+function grupoAtualEhPessoal() {
+    return GRUPOS_PESSOAL.includes(normalizarTexto(document.getElementById('modal-grupo-despesa').value));
+}
+
+function campoFuncionarioAtivo() {
+    return !document.getElementById('modal-funcionario-group').classList.contains('hidden');
+}
+
+function limparCampoFuncionario() {
+    funcionarioSelecionado = null;
+    const input = document.getElementById('modal-funcionario');
+    if (input) input.value = '';
+    fecharListaFuncionarios();
+}
+
+async function carregarFuncionarios(filial) {
+    const chave = filial || '';
+    if (cacheFuncionarios[chave]) return cacheFuncionarios[chave];
+    try {
+        const r = await fetch(`${despesasApiUrl}/funcionarios?filial=${encodeURIComponent(chave)}`, { headers: { 'Authorization': `Bearer ${getToken()}` } });
+        if (!r.ok) return { disponivel: false, funcionarios: [] };
+        cacheFuncionarios[chave] = await r.json();
+    } catch (e) {
+        return { disponivel: false, funcionarios: [] };
+    }
+    return cacheFuncionarios[chave];
+}
+
+// Mostra o campo só nos grupos de pessoal e só se o cadastro de funcionários existir no servidor.
+async function atualizarCampoFuncionario() {
+    const grupo = document.getElementById('modal-funcionario-group');
+    if (!grupoAtualEhPessoal()) {
+        grupo.classList.add('hidden');
+        limparCampoFuncionario();
+        return;
+    }
+    const dados = await carregarFuncionarios(filialDoLancamento());
+    if (!grupoAtualEhPessoal()) return;
+    grupo.classList.toggle('hidden', !dados.disponivel);
+    if (!dados.disponivel) limparCampoFuncionario();
+}
+
+function filtrarFuncionarios(busca) {
+    const dados = cacheFuncionarios[filialDoLancamento() || ''];
+    const lista = dados ? dados.funcionarios : [];
+    const palavras = normalizarTexto(busca).split(/\s+/).filter(Boolean);
+    let itens;
+    if (!palavras.length) {
+        // Sem nada digitado: só a equipe da loja e quem cobre as lojas, para a lista ficar curta.
+        itens = lista.filter(f => f.ativo && (f.da_loja || f.atende_lojas));
+    } else {
+        itens = lista.filter(f => { const n = normalizarTexto(f.nome); return palavras.every(p => n.includes(p)); });
+    }
+    const peso = f => (f.da_loja ? 0 : f.atende_lojas ? 1 : 2) + (f.ativo ? 0 : 3);
+    return itens.sort((a, b) => peso(a) - peso(b) || a.nome.localeCompare(b.nome)).slice(0, 40);
+}
+
+function abrirListaFuncionarios() {
+    const input = document.getElementById('modal-funcionario');
+    const caixa = document.getElementById('modal-funcionario-lista');
+    opcoesFuncionarioVisiveis = [...filtrarFuncionarios(input.value), { id: 0, nome: 'Não está na lista', especial: true }];
+    indiceFuncionarioAtivo = -1;
+    caixa.innerHTML = opcoesFuncionarioVisiveis.map((f, i) => {
+        const etiqueta = f.especial ? ''
+            : !f.ativo ? '<span class="text-[10px] text-gray-400">desligado</span>'
+            : f.da_loja ? ''
+            : f.atende_lojas ? '<span class="text-[10px] bg-indigo-50 text-indigo-700 rounded px-1">cobre as lojas</span>'
+            : `<span class="text-[10px] text-gray-400">${escHtml(f.loja || '')}</span>`;
+        return `<div data-indice="${i}" class="opcao-funcionario px-3 py-2 cursor-pointer hover:bg-indigo-50 flex justify-between gap-2 ${f.especial ? 'border-t text-gray-500 italic' : ''}">
+            <span>${escHtml(f.nome)}</span>${etiqueta}</div>`;
+    }).join('');
+    caixa.classList.remove('hidden');
+}
+
+function fecharListaFuncionarios() {
+    document.getElementById('modal-funcionario-lista')?.classList.add('hidden');
+    indiceFuncionarioAtivo = -1;
+}
+
+function escolherFuncionario(f) {
+    funcionarioSelecionado = { id: f.id, nome: f.nome };
+    const input = document.getElementById('modal-funcionario');
+    input.value = f.id ? f.nome : '';
+    input.placeholder = f.id ? 'Digite parte do nome...' : 'Não está na lista — escreva o nome na descrição';
+    const descricao = document.getElementById('modal-descricao');
+    if (f.id && !descricao.value.trim()) {
+        const tipo = document.getElementById('modal-tipo-despesa').value;
+        descricao.value = `${tipo} - ${f.nome}`.slice(0, 255);
+    }
+    fecharListaFuncionarios();
+}
+
+function marcarOpcaoAtiva() {
+    document.querySelectorAll('#modal-funcionario-lista .opcao-funcionario').forEach((el, i) => {
+        el.classList.toggle('bg-indigo-100', i === indiceFuncionarioAtivo);
+        if (i === indiceFuncionarioAtivo) el.scrollIntoView({ block: 'nearest' });
+    });
+}
+
+function configurarCampoFuncionario() {
+    const input = document.getElementById('modal-funcionario');
+    const caixa = document.getElementById('modal-funcionario-lista');
+    if (!input || !caixa) return;
+    input.addEventListener('focus', abrirListaFuncionarios);
+    input.addEventListener('input', () => { funcionarioSelecionado = null; abrirListaFuncionarios(); });
+    input.addEventListener('blur', () => setTimeout(fecharListaFuncionarios, 150));
+    input.addEventListener('keydown', e => {
+        if (caixa.classList.contains('hidden') && e.key === 'ArrowDown') { abrirListaFuncionarios(); return; }
+        if (e.key === 'ArrowDown') { e.preventDefault(); indiceFuncionarioAtivo = Math.min(indiceFuncionarioAtivo + 1, opcoesFuncionarioVisiveis.length - 1); marcarOpcaoAtiva(); }
+        if (e.key === 'ArrowUp') { e.preventDefault(); indiceFuncionarioAtivo = Math.max(indiceFuncionarioAtivo - 1, 0); marcarOpcaoAtiva(); }
+        if (e.key === 'Enter' && !caixa.classList.contains('hidden')) {
+            e.preventDefault();
+            const alvo = indiceFuncionarioAtivo >= 0 ? indiceFuncionarioAtivo : (opcoesFuncionarioVisiveis.length === 2 ? 0 : -1);
+            if (alvo >= 0) escolherFuncionario(opcoesFuncionarioVisiveis[alvo]);
+        }
+        if (e.key === 'Escape') { e.stopPropagation(); fecharListaFuncionarios(); }
+    });
+    // mousedown (e não click) para escolher antes do blur fechar a lista.
+    caixa.addEventListener('mousedown', e => {
+        const el = e.target.closest('.opcao-funcionario');
+        if (!el) return;
+        e.preventDefault();
+        escolherFuncionario(opcoesFuncionarioVisiveis[Number(el.dataset.indice)]);
+    });
 }
