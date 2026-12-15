@@ -150,7 +150,7 @@ function agruparPorFornecedor(pagamentos) {
         semClassificacao: g.itens.filter(m => !m.grupo_despesa),
         // Combustível/Manutenção sem o veículo escolhido (0 = "sem veículo" escolhido de propósito).
         semVeiculo: g.itens.filter(m => m.grupo_despesa && grupoPedeVeiculo(m.grupo_despesa) && m.id_veiculo == null),
-        placas: [...new Set(g.itens.map(m => m.veiculo_placa).filter(Boolean))],
+        placas: [...new Set(g.itens.flatMap(m => m.veiculo_placa ? [m.veiculo_placa] : (m.veiculos_partes || []).map(p => p.placa)).filter(Boolean))],
         classificacoes: [...new Set(g.itens.filter(m => m.grupo_despesa).map(textoClassificacao))]
     })).sort((a, b) => b.total - a.total);
 }
@@ -204,7 +204,7 @@ function renderPagamentosFechamento(pagamentos) {
         if (aberto && g.itens.length > 1) {
             g.itens.forEach(m => {
                 html += `<tr class="bg-gray-50/60 text-gray-600">
-                    <td class="pl-10 pr-2 py-1" colspan="2">${escapeHtml(m.descricao)}${m.nome_centro_custo ? ` <span class="text-gray-400">· ${escapeHtml(m.nome_centro_custo)}</span>` : ''}${m.veiculo_placa ? ` <span class="text-[10px] px-1 rounded bg-amber-50 text-amber-800">${escapeHtml(m.veiculo_placa)}${Number(m.litros) > 0 ? ` · ${String(Number(m.litros)).replace('.', ',')} L` : ''}</span>` : ''}</td>
+                    <td class="pl-10 pr-2 py-1" colspan="2">${escapeHtml(m.descricao)}${m.nome_centro_custo ? ` <span class="text-gray-400">· ${escapeHtml(m.nome_centro_custo)}</span>` : ''}${m.veiculo_placa ? ` <span class="text-[10px] px-1 rounded bg-amber-50 text-amber-800">${escapeHtml(m.veiculo_placa)}${Number(m.litros) > 0 ? ` · ${String(Number(m.litros)).replace('.', ',')} L` : ''}</span>` : ''}${(m.veiculos_partes || []).length ? ` <span class="text-[10px] px-1 rounded bg-amber-50 text-amber-800" title="Dividido entre veículos">${escapeHtml(textoPartesVeiculo(m.veiculos_partes))}</span>` : ''}</td>
                     <td></td>
                     <td class="px-2 py-1 text-right">${Number(m.valor_juros) > 0 ? formatarMoeda(m.valor_juros) : ''}</td>
                     <td class="px-4 py-1 text-right whitespace-nowrap">${formatarMoeda(m.valor)}${botaoEstornar(m)}</td>
@@ -351,14 +351,31 @@ function abrirClassificarFornecedor(grupo) {
             preencherSelectTipos(selTipo, selGrupo.value);
             if (atual && atual.tipo_despesa) selTipo.value = atual.tipo_despesa;
             document.querySelectorAll('.fech-cls-veiculo').forEach(sel => {
-                sel.innerHTML = opcoesVeiculos();
+                const m = grupo.itens.find(x => String(x.id) === sel.closest('tr').dataset.id);
+                sel.innerHTML = opcoesVeiculos({ dividir: true });
                 sel.value = sel.dataset.atual;
+                ligarDivisaoVeiculos(sel, {
+                    getTotal: () => m.valor,
+                    getCombustivel: () => ehGrupoCombustivel(document.getElementById('fech-cls-grupo').value),
+                    getTitulo: () => m.descricao,
+                    partesIniciais: m.veiculos_partes
+                });
+                // Dividido: litros e KM vão em cada parte.
+                const ajustar = () => {
+                    const dividindo = sel.value === OPCAO_DIVIDIR;
+                    sel.closest('tr').querySelectorAll('.fech-cls-litros, .fech-cls-km').forEach(el => { el.disabled = dividindo; if (dividindo) el.value = ''; });
+                };
+                sel.addEventListener('divisao-mudou', ajustar);
+                ajustar();
             });
             const todos = document.getElementById('fech-cls-veiculo-todos');
             if (todos) {
                 todos.innerHTML = opcoesVeiculos().replace('-- Selecione o veículo --', '-- escolha --');
                 todos.addEventListener('change', () => {
-                    if (todos.value !== '') document.querySelectorAll('.fech-cls-veiculo').forEach(sel => { sel.value = todos.value; });
+                    if (todos.value !== '') document.querySelectorAll('.fech-cls-veiculo').forEach(sel => {
+                        sel.value = todos.value;
+                        limparDivisaoSeNaoDividindo(sel);
+                    });
                 });
             }
             const mostrarVeiculos = () => {
@@ -374,12 +391,21 @@ function abrirClassificarFornecedor(grupo) {
             let veiculos;
             if (grupoPedeVeiculo(grupoDespesa)) {
                 const combustivel = ehGrupoCombustivel(grupoDespesa);
-                veiculos = [...document.querySelectorAll('#fech-cls-veiculos tbody tr')].map(tr => ({
-                    id: Number(tr.dataset.id),
-                    id_veiculo: tr.querySelector('.fech-cls-veiculo').value,
-                    litros: combustivel ? tr.querySelector('.fech-cls-litros').value : null,
-                    odometro: tr.querySelector('.fech-cls-km').value
-                }));
+                veiculos = [...document.querySelectorAll('#fech-cls-veiculos tbody tr')].map(tr => {
+                    const sel = tr.querySelector('.fech-cls-veiculo');
+                    const partes = partesDoSelect(sel);
+                    return {
+                        id: Number(tr.dataset.id),
+                        id_veiculo: partes.length ? null : sel.value,
+                        litros: combustivel && !partes.length ? tr.querySelector('.fech-cls-litros').value : null,
+                        odometro: partes.length ? null : tr.querySelector('.fech-cls-km').value,
+                        partes
+                    };
+                });
+                if (veiculos.some(v => v.id_veiculo === OPCAO_DIVIDIR)) {
+                    dialogoAviso('Divida o valor entre os veículos (ou escolha um veículo só).');
+                    return false;
+                }
                 if (veiculos.some(v => v.id_veiculo === '')) {
                     dialogoAviso(`${grupoDespesa}: escolha o veículo de cada pagamento (ou "Sem veículo").`);
                     return false;
@@ -430,7 +456,22 @@ function abrirNovoPagamento() {
             const selTipo = document.getElementById('fech-pg-tipo');
             preencherSelectGrupos(selGrupo);
             preencherSelectTipos(selTipo, '');
-            document.getElementById('fech-pg-veiculo').innerHTML = opcoesVeiculos();
+            const selVeiculo = document.getElementById('fech-pg-veiculo');
+            selVeiculo.innerHTML = opcoesVeiculos({ dividir: true });
+            ligarDivisaoVeiculos(selVeiculo, {
+                getTotal: () => document.getElementById('fech-pg-valor').value,
+                getCombustivel: () => ehGrupoCombustivel(document.getElementById('fech-pg-grupo').value),
+                getTitulo: () => document.getElementById('fech-pg-favorecido').value.trim()
+            });
+            // Dividido: litros e KM vão em cada parte.
+            selVeiculo.addEventListener('divisao-mudou', () => {
+                const dividindo = selVeiculo.value === OPCAO_DIVIDIR;
+                ['fech-pg-litros', 'fech-pg-km'].forEach(id => {
+                    const el = document.getElementById(id);
+                    el.disabled = dividindo;
+                    if (dividindo) el.value = '';
+                });
+            });
             selGrupo.addEventListener('change', () => {
                 preencherSelectTipos(selTipo, selGrupo.value);
                 document.getElementById('fech-pg-veiculo-wrap').classList.toggle('hidden', !grupoPedeVeiculo(selGrupo.value));
@@ -448,6 +489,8 @@ function abrirNovoPagamento() {
             const grupoDespesa = document.getElementById('fech-pg-grupo').value || null;
             const pedeVeiculo = grupoPedeVeiculo(grupoDespesa);
             const veiculo = document.getElementById('fech-pg-veiculo').value;
+            const partes = pedeVeiculo ? partesDoSelect(document.getElementById('fech-pg-veiculo')) : [];
+            if (pedeVeiculo && veiculo === OPCAO_DIVIDIR && !partes.length) { dialogoAviso('Divida o valor entre os veículos (ou escolha um veículo só).'); return false; }
             if (pedeVeiculo && veiculo === '') { dialogoAviso(`${grupoDespesa}: selecione o veículo (ou "Sem veículo").`); return false; }
             await apiFetch('/movimentos', {
                 method: 'POST',
@@ -456,9 +499,10 @@ function abrirNovoPagamento() {
                     valor, valor_juros: juros, descricao: favorecido, favorecido,
                     grupo_despesa: grupoDespesa,
                     tipo_despesa: document.getElementById('fech-pg-tipo').value || null,
-                    id_veiculo: pedeVeiculo ? veiculo : null,
-                    litros: pedeVeiculo && ehGrupoCombustivel(grupoDespesa) ? document.getElementById('fech-pg-litros').value : null,
-                    odometro: pedeVeiculo ? document.getElementById('fech-pg-km').value : null,
+                    id_veiculo: pedeVeiculo && !partes.length ? veiculo : null,
+                    litros: pedeVeiculo && !partes.length && ehGrupoCombustivel(grupoDespesa) ? document.getElementById('fech-pg-litros').value : null,
+                    odometro: pedeVeiculo && !partes.length ? document.getElementById('fech-pg-km').value : null,
+                    veiculos_partes: partes,
                     id_centro_custo: document.getElementById('fech-pg-centro').value || null,
                     sem_classificacao: true
                 })

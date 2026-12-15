@@ -8,6 +8,58 @@ const { authenticateToken, authorizeAdmin } = require('../middlewares');
 const dbConfig = require('../dbConfig');
 const privilegedAccessProfiles = ["Administrador", "Financeiro", "Logistica"];
 
+// Pagamentos da tesouraria por veículo, como tabela derivada: o pagamento de um veículo só, ou
+// cada parte quando a compra foi dividida entre vários veículos (tesouraria_movimento_veiculos;
+// nesse caso o pagamento tem id_veiculo = 0). Colunas: id_movimento, data_movimento, grupo_despesa,
+// tipo_despesa, descricao (com a peça da parte na frente), favorecido, numero_nf, id_veiculo,
+// valor, litros, odometro. Enquanto a tabela de partes não existir, só os de um veículo.
+let tabelaPartesVeiculoCriada = false;
+async function sqlTesourariaPorVeiculo(connection) {
+    if (!tabelaPartesVeiculoCriada) {
+        const [r] = await connection.query(
+            `SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tesouraria_movimento_veiculos'`
+        );
+        tabelaPartesVeiculoCriada = r.length > 0;
+    }
+    const ativo = `m.status = 'ativo' AND m.tipo = 'saida' AND m.id_movimento_estornado IS NULL`;
+    const umVeiculo = `
+        SELECT m.id AS id_movimento, m.data_movimento, m.grupo_despesa, m.tipo_despesa, m.descricao, m.favorecido,
+               m.numero_nf, m.id_veiculo, m.valor, m.litros, m.odometro
+        FROM tesouraria_movimentos m
+        WHERE ${ativo} AND m.id_veiculo > 0`;
+    if (!tabelaPartesVeiculoCriada) return `(${umVeiculo})`;
+    return `(${umVeiculo}
+        UNION ALL
+        SELECT m.id, m.data_movimento, m.grupo_despesa, m.tipo_despesa, CONCAT_WS(' — ', p.descricao, m.descricao), m.favorecido,
+               m.numero_nf, p.id_veiculo, p.valor, p.litros, p.odometro
+        FROM tesouraria_movimento_veiculos p
+        JOIN tesouraria_movimentos m ON m.id = p.id_movimento
+        WHERE ${ativo})`;
+}
+
+// Manutenções pagas pela tesouraria (grupo Manutenção), no formato dos relatórios de custo da frota.
+async function manutencoesTesouraria(connection, { filial, dataInicio, dataFim }) {
+    const tv = await sqlTesourariaPorVeiculo(connection);
+    const cond = ["tv.grupo_despesa = 'Manutenção'"];
+    const params = [];
+    if (filial) { cond.push('v.id_filial = ?'); params.push(filial); }
+    if (dataInicio) { cond.push('tv.data_movimento >= ?'); params.push(dataInicio); }
+    if (dataFim) { cond.push('tv.data_movimento <= ?'); params.push(dataFim); }
+    const [rows] = await connection.query(`
+        SELECT p.NOME_PARAMETRO AS filial_nome, p.ID AS filial_id,
+               DATE_FORMAT(tv.data_movimento, '%Y-%m-%d') AS data_despesa,
+               CONCAT(v.modelo, ' (', v.placa, ')') AS veiculo_info,
+               tv.descricao AS servico_info,
+               CONCAT(COALESCE(tv.tipo_despesa, tv.grupo_despesa), ' (tesouraria)') AS tipo,
+               tv.favorecido AS fornecedor_nome,
+               tv.valor, tv.numero_nf
+        FROM ${tv} tv
+        JOIN veiculos v ON v.id = tv.id_veiculo
+        LEFT JOIN parametro p ON v.id_filial = p.ID AND p.COD_PARAMETRO = 'Unidades'
+        WHERE ${cond.join(' AND ')}`, params);
+    return rows;
+}
+
 // --- CONFIGURAÇÃO DO MULTER E HELPERS ---
 
 const UPLOADS_BASE_PATH = process.env.UPLOADS_BASE_PATH || path.join(__dirname, '..', 'uploads');
@@ -1287,8 +1339,8 @@ router.get('/relatorios/custoDireto', authenticateToken, async (req, res) => {
                 CONCAT(v.modelo, ' (', v.placa, ')') as veiculo_info, 
                 vm.descricao as servico_info,
                 vm.tipo_manutencao as tipo_despesa,
-                f.razao_social as fornecedor_nome, 
-                vm.custo as valor
+                f.razao_social as fornecedor_nome,
+                vm.custo as valor,
                 vm.numero_nf
             FROM veiculo_manutencoes vm
             JOIN veiculos v ON vm.id_veiculo = v.id
@@ -1297,9 +1349,14 @@ router.get('/relatorios/custoDireto', authenticateToken, async (req, res) => {
             ${whereClause}
             ORDER BY p.NOME_PARAMETRO, vm.data_manutencao
             LIMIT ?`;
-        
-        const [data] = await connection.execute(sql, [...params, pageLimit]);
-        res.json(data);
+
+        const [data] = await connection.query(sql, [...params, pageLimit]);
+        // Manutenções pagas pela tesouraria (com veículo ou divididas entre veículos).
+        const tesouraria = (await manutencoesTesouraria(connection, { filial, dataInicio, dataFim }))
+            .map(t => ({ ...t, tipo_despesa: t.tipo }));
+        const todos = [...data, ...tesouraria]
+            .sort((a, b) => String(a.filial_nome || '').localeCompare(String(b.filial_nome || '')) || String(a.data_despesa).localeCompare(String(b.data_despesa)));
+        res.json(todos.slice(0, pageLimit));
     } catch (error) {
         console.error("Erro ao gerar relatório de despesas diretas:", error);
         res.status(500).json({ error: 'Erro ao gerar relatório.' });
@@ -1397,8 +1454,12 @@ router.get('/relatorios/custoTotalFilial', authenticateToken, async (req, res) =
 
         const [dataDireto] = await connection.execute(sqlDireto, paramsDireto);
         const [dataRateado] = await connection.execute(sqlRateado, paramsRateado);
+        // Manutenções pagas pela tesouraria (com veículo ou divididas entre veículos).
+        const dataTesouraria = (await manutencoesTesouraria(connection, { filial, dataInicio, dataFim }))
+            .map(t => ({ filial_nome: t.filial_nome, filial_id: t.filial_id, tipo_custo: t.tipo, veiculo_info: t.veiculo_info,
+                servico_info: t.servico_info, valor: t.valor, numero_nf: t.numero_nf, data_despesa: t.data_despesa }));
 
-        let combinedData = [...dataDireto, ...dataRateado];
+        let combinedData = [...dataDireto, ...dataRateado, ...dataTesouraria];
         combinedData = combinedData.filter(item => item.filial_nome);
         combinedData.sort((a, b) => a.filial_nome.localeCompare(b.filial_nome) || a.tipo_custo.localeCompare(b.tipo_custo));
 
@@ -1467,16 +1528,17 @@ router.get('/relatorios/despesaVeiculo', authenticateToken, async (req, res) => 
         const [abastecimentos] = await connection.execute(fuelingSql, [veiculoId, dataInicio, dataFim]);
         const [abastecimentosLoja] = await connection.execute(fuelingLojaSql, [veiculoId, dataInicio, dataFim]);
 
-        // Query 5: pagamentos da tesouraria lançados para o veículo (combustível, manutenção...).
-        const [pagosTesouraria] = await connection.execute(`
+        // Query 5: pagamentos da tesouraria lançados para o veículo (combustível, manutenção...),
+        // inclusive a parte dele numa compra dividida entre vários veículos.
+        const tv = await sqlTesourariaPorVeiculo(connection);
+        const [pagosTesouraria] = await connection.query(`
             SELECT
-                m.data_movimento as data_evento, COALESCE(m.grupo_despesa, 'Tesouraria') as tipo,
-                CONCAT(IF(m.litros > 0, CONCAT(m.litros, 'L - '), ''), m.descricao) as descricao,
-                COALESCE(m.favorecido, 'Tesouraria') as fornecedor_nome,
-                m.valor as custo, m.numero_nf
-            FROM tesouraria_movimentos m
-            WHERE m.id_veiculo = ? AND m.data_movimento >= ? AND m.data_movimento <= ?
-              AND m.status = 'ativo' AND m.tipo = 'saida' AND m.id_movimento_estornado IS NULL`,
+                tv.data_movimento as data_evento, COALESCE(tv.grupo_despesa, 'Tesouraria') as tipo,
+                CONCAT(IF(tv.litros > 0, CONCAT(tv.litros, 'L - '), ''), tv.descricao) as descricao,
+                COALESCE(tv.favorecido, 'Tesouraria') as fornecedor_nome,
+                tv.valor as custo, tv.numero_nf
+            FROM ${tv} tv
+            WHERE tv.id_veiculo = ? AND tv.data_movimento >= ? AND tv.data_movimento <= ?`,
             [veiculoId, dataInicio, dataFim]);
 
         // Juntar e ordenar os resultados por data
@@ -2058,12 +2120,14 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
         if (dataInicio) { condicoesLoja.push("d.dsp_datadesp >= ?"); paramsLoja.push(dataInicio); }
         if (dataFim) { condicoesLoja.push("d.dsp_datadesp <= ?"); paramsLoja.push(dataFim); }
 
-        // Combustível pago pela tesouraria (financeiro) com veículo.
-        const condicoesTes = ["m.status = 'ativo'", "m.tipo = 'saida'", "m.id_movimento_estornado IS NULL", "m.id_veiculo IS NOT NULL", "m.grupo_despesa = 'Combustível'"];
+        // Combustível pago pela tesouraria (financeiro) com veículo, inclusive a parte de cada
+        // veículo quando a nota foi dividida entre vários.
+        const tv = await sqlTesourariaPorVeiculo(connection);
+        const condicoesTes = ["tv.grupo_despesa = 'Combustível'"];
         const paramsTes = [];
         if (filial) { condicoesTes.push("v.id_filial = ?"); paramsTes.push(filial); }
-        if (dataInicio) { condicoesTes.push("m.data_movimento >= ?"); paramsTes.push(dataInicio); }
-        if (dataFim) { condicoesTes.push("m.data_movimento <= ?"); paramsTes.push(dataFim); }
+        if (dataInicio) { condicoesTes.push("tv.data_movimento >= ?"); paramsTes.push(dataInicio); }
+        if (dataFim) { condicoesTes.push("tv.data_movimento <= ?"); paramsTes.push(dataFim); }
 
         const sql = `
             SELECT * FROM (
@@ -2102,18 +2166,18 @@ router.get('/relatorios/abastecimento', authenticateToken, async (req, res) => {
                 WHERE ${condicoesLoja.join(' AND ')}
                 UNION ALL
                 SELECT
-                    m.data_movimento,
-                    m.litros,
-                    m.odometro,
-                    CASE WHEN m.litros > 0 THEN m.valor / m.litros END,
-                    m.valor,
+                    tv.data_movimento,
+                    tv.litros,
+                    tv.odometro,
+                    CASE WHEN tv.litros > 0 THEN tv.valor / tv.litros END,
+                    tv.valor,
                     v.placa,
                     v.modelo,
                     p.NOME_PARAMETRO,
                     'Tesouraria',
-                    m.descricao COLLATE utf8mb4_unicode_ci
-                FROM tesouraria_movimentos m
-                JOIN veiculos v ON v.id = m.id_veiculo
+                    tv.descricao COLLATE utf8mb4_unicode_ci
+                FROM ${tv} tv
+                JOIN veiculos v ON v.id = tv.id_veiculo
                 LEFT JOIN parametro p ON p.ID = v.id_filial
                 WHERE ${condicoesTes.join(' AND ')}
             ) abastecimentos
