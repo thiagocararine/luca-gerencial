@@ -68,9 +68,27 @@ O módulo tem **senha própria**, além do login normal. Instalação no servido
 
 1. Adicione ao `.env` um `FOLHA_SECRET` com pelo menos 32 caracteres aleatórios (veja `.env.exemple`). Opcional: `FOLHA_USUARIOS` com os IDs de `cad_user` liberados.
 2. Crie as tabelas: `node migrations/run.js migrations/2026-11-30_folha_pagamento.sql`
+   Depois, o cadastro de funcionários: `node migrations/run.js migrations/2026-12-04_funcionarios.sql`
 3. Defina a senha (só pelo terminal do servidor; não existe tela para isso): `node scripts/folha_senha.js`
 4. Reinicie o servidor e acesse `/folha` (link "Folha de Pagamento" no menu Financeiro, visível só para Administrador).
 
 Regras de acesso: a sessão do módulo dura 30 minutos e fica só na aba aberta; 5 senhas erradas travam o desbloqueio por 15 minutos; trocar a senha derruba as sessões abertas; toda tentativa fica em `folha_acesso_log`.
 
 Os dados de cada mês entram pelo botão **Importar conferência (.json)**. Os arquivos `folha_*.json` estão no `.gitignore`: **não versione dados de funcionários**.
+
+### Funcionários e ficha
+
+- **Cadastro:** se monta sozinho ao importar a folha (casa pelo nome) e fica na aba **Funcionários**: ativos e desligados, busca por parte do nome.
+- **Cobre as lojas:** marque quem do escritório/financeiro cobre as lojas nos fins de semana. A pessoa aparece na lista de todas as lojas.
+- **Fora da folha:** para quem é sem registro ou avulso.
+- **Lojas:** no lançamento de despesas de **Pessoal** e **Transporte Pessoal** (dobra, passagem, diária...), a loja escolhe o funcionário digitando parte do nome.
+  - Sem digitar, a lista mostra só a equipe da loja e quem cobre as lojas.
+  - A loja vê só os nomes, nunca valores.
+  - Antes da migration rodar, o campo não aparece e a tela das lojas fica como sempre.
+- **Ficha:** clique no nome para ver, mês a mês, adiantamento, folha, extras e o que as lojas pagaram.
+- **Atenção:** avisos automáticos:
+  - pendentes de folha;
+  - quem a folha indica que saiu;
+  - quem não veio na última folha;
+  - férias e afastados;
+  - fim da experiência (45/90 dias, quando a admissão estiver preenchida).

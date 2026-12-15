@@ -7,6 +7,7 @@ const router = express.Router();
 const mysql = require('mysql2/promise');
 const { authenticateToken } = require('../middlewares');
 const dbConfig = require('../dbConfig');
+const { despesaTemFuncionario, grupoDePessoal, mesmaLoja } = require('./funcionarios_comum');
 
 const pool = mysql.createPool(dbConfig);
 
@@ -54,15 +55,21 @@ function montarFiltros(req) {
     return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params };
 }
 
-const SELECT_DESPESA = `
-    SELECT d.*, v.placa AS veiculo_placa, v.modelo AS veiculo_modelo
+// Com a migration de funcionários rodada, a listagem traz também o nome do funcionário.
+async function selectDespesa() {
+    const comFuncionario = await despesaTemFuncionario(pool);
+    return `
+    SELECT d.*, v.placa AS veiculo_placa, v.modelo AS veiculo_modelo${comFuncionario ? ', f.nome AS funcionario_nome' : ''}
     FROM despesa_caixa d
-    LEFT JOIN veiculos v ON v.id = d.id_veiculo`;
+    LEFT JOIN veiculos v ON v.id = d.id_veiculo${comFuncionario ? `
+    LEFT JOIN funcionarios f ON f.id = d.id_funcionario` : ''}`;
+}
 
 // GET /api/despesas
 router.get('/', authenticateToken, async (req, res) => {
     const { where, params } = montarFiltros(req);
     try {
+        const SELECT_DESPESA = await selectDespesa();
         if (req.query.export === 'true') {
             const [data] = await pool.query(`${SELECT_DESPESA} ${where} ORDER BY d.dsp_datadesp ASC, d.ID ASC`, params);
             return res.json(data);
@@ -102,6 +109,7 @@ router.get('/dia', authenticateToken, async (req, res) => {
     const filial = podeVerTodas(req) ? req.query.filial : req.user.unidade;
     if (!filial) return res.json([]);
     try {
+        const SELECT_DESPESA = await selectDespesa();
         const [rows] = await pool.query(
             `${SELECT_DESPESA} WHERE d.dsp_datadesp = ? AND d.dsp_filial = ? ORDER BY d.ID DESC`,
             [data, filial]
@@ -149,9 +157,41 @@ router.get('/veiculos', authenticateToken, async (req, res) => {
     }
 });
 
+// GET /api/despesas/funcionarios?filial=  — nomes para o campo "Funcionário" (dobra, passagem, diária...).
+// Só nome e loja, nada de valores. Ativos, mais os desligados há até 30 dias (lançamento atrasado).
+// da_loja: é da loja do lançamento; atende_lojas: escritório/financeiro que cobre as lojas.
+router.get('/funcionarios', authenticateToken, async (req, res) => {
+    const filial = podeVerTodas(req) ? (req.query.filial || '') : req.user.unidade;
+    try {
+        if (!(await despesaTemFuncionario(pool))) return res.json({ disponivel: false, funcionarios: [] });
+        const [rows] = await pool.query(
+            `SELECT id, nome, loja, ativo, atende_lojas
+             FROM funcionarios
+             WHERE ativo = 1 OR data_desligamento >= ?
+             ORDER BY nome`,
+            [somarDias(hojeLocal(), -30)]
+        );
+        res.json({
+            disponivel: true,
+            funcionarios: rows.map(f => ({
+                id: f.id,
+                nome: f.nome,
+                loja: f.loja,
+                ativo: !!f.ativo,
+                atende_lojas: !!f.atende_lojas,
+                da_loja: filial ? mesmaLoja(f.loja, filial) : false
+            }))
+        });
+    } catch (error) {
+        console.error('Erro ao buscar funcionários:', error);
+        res.status(500).json({ error: 'Erro ao buscar funcionários.' });
+    }
+});
+
 // POST /api/despesas
 // Despesa: { dsp_natureza: 'despesa', dsp_datadesp, dsp_descricao, dsp_valordsp, dsp_tipo, dsp_grupo, dsp_filial,
-//            id_veiculo?, litros?, odometro? }  (veículo opcional no Combustível; 0 ou vazio = sem veículo)
+//            id_veiculo?, litros?, odometro?, id_funcionario? }  (veículo opcional no Combustível; 0 ou vazio = sem veículo;
+//            funcionário nos grupos de pessoal — dobra, passagem, diária...)
 // Retirada: { dsp_natureza: 'retirada', dsp_datadesp, dsp_valordsp, dsp_descricao?, dsp_filial }
 router.post('/', authenticateToken, async (req, res) => {
     const { dsp_datadesp, dsp_tipo, dsp_grupo } = req.body;
@@ -175,6 +215,7 @@ router.post('/', authenticateToken, async (req, res) => {
     let idVeiculo = null;
     let litros = null;
     let odometro = null;
+    let idFuncionario = null;
     let naturezaFinal = natureza;
 
     if (natureza === 'retirada') {
@@ -199,6 +240,7 @@ router.post('/', authenticateToken, async (req, res) => {
                 if (!(odometro > 0)) return res.status(400).json({ error: 'KM inválido.' });
             }
         }
+        if (grupoDePessoal(grupo) && Number(req.body.id_funcionario) > 0) idFuncionario = Number(req.body.id_funcionario);
     }
 
     try {
@@ -206,12 +248,18 @@ router.post('/', authenticateToken, async (req, res) => {
             const [v] = await pool.query(`SELECT id FROM veiculos WHERE id = ?`, [idVeiculo]);
             if (!v.length) return res.status(400).json({ error: 'Veículo não encontrado.' });
         }
+        const comFuncionario = await despesaTemFuncionario(pool);
+        if (idFuncionario && comFuncionario) {
+            const [f] = await pool.query(`SELECT id FROM funcionarios WHERE id = ?`, [idFuncionario]);
+            if (!f.length) return res.status(400).json({ error: 'Funcionário não encontrado.' });
+        }
         const [result] = await pool.query(
             `INSERT INTO despesa_caixa
                 (dsp_datadesp, dsp_descricao, dsp_valordsp, dsp_tipo, dsp_grupo, dsp_filial, dsp_userlanc,
-                 dsp_status, dsp_natureza, dsp_datalanc, id_usuario_lancamento, id_veiculo, litros, odometro)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NOW(), ?, ?, ?, ?)`,
-            [dsp_datadesp, descricao.slice(0, 255), valor, tipo, grupo, filial, nomeUsuario, naturezaFinal, userId, idVeiculo, litros, odometro]
+                 dsp_status, dsp_natureza, dsp_datalanc, id_usuario_lancamento, id_veiculo, litros, odometro${comFuncionario ? ', id_funcionario' : ''})
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NOW(), ?, ?, ?, ?${comFuncionario ? ', ?' : ''})`,
+            [dsp_datadesp, descricao.slice(0, 255), valor, tipo, grupo, filial, nomeUsuario, naturezaFinal, userId, idVeiculo, litros, odometro,
+             ...(comFuncionario ? [idFuncionario] : [])]
         );
         res.status(201).json({
             message: naturezaFinal === 'retirada' ? 'Retirada registrada!' : 'Despesa lançada!',
