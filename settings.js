@@ -36,6 +36,9 @@ const ALL_MODULES = {
     'fin_pagar_oper': 'Financeiro (Pagar) - Classificar/Editar Cheques',
     'fin_pagar_admin': 'Financeiro (Pagar) - Gerencial (Relatórios/Auditoria)',
 
+    // Contas a Receber (consulta dos títulos em aberto no ERP) ---
+    'fin_receber_view': 'Financeiro (Receber) - Consultar títulos em aberto',
+
     // Módulo Tesouraria (submódulo do Financeiro) ---
     'tesouraria_view': 'Tesouraria - Visualizar',
     'tesouraria_oper': 'Tesouraria - Lançar/Confirmar/Estornar',
