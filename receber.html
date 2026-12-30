@@ -27,7 +27,6 @@
         .card-num { font-variant-numeric: tabular-nums; }
         .chip { border: 1px solid #d1d5db; border-radius: 9999px; padding: 2px 10px; font-size: 11px; font-weight: 600; color: #6b7280; background: white; }
         .chip.on { background: #4f46e5; border-color: #4f46e5; color: white; }
-        .chip.antiga { border-style: dashed; }
         .aba-rec { border-bottom: 2px solid transparent; }
         .aba-rec.ativa { border-color: #4f46e5; color: #4338ca; }
         .link-cli { color: #3730a3; cursor: pointer; }
@@ -57,33 +56,49 @@
     </header>
 
     <!-- Filtros -->
-    <div class="bg-white px-4 py-2 border-b border-gray-200 shrink-0 shadow-sm space-y-2 text-xs">
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <div class="flex items-center gap-1.5 flex-wrap"><span class="font-bold text-gray-500 uppercase text-[10px]">Filiais</span><div id="chips-filiais" class="flex gap-1 flex-wrap"></div></div>
-            <div class="flex items-center gap-1.5 flex-wrap"><span class="font-bold text-gray-500 uppercase text-[10px]">Formas</span><div id="chips-formas" class="flex gap-1 flex-wrap"></div></div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-            <select id="f-situacao" class="h-8 border-gray-300 rounded text-xs">
-                <option value="todos">Vencidos e a vencer</option>
-                <option value="vencido">Só vencidos</option>
-                <option value="a_vencer">Só a vencer</option>
-            </select>
-            <label class="flex items-center gap-1">Vencimento <input type="date" id="f-venc-ini" class="h-8 border-gray-300 rounded text-xs"> até <input type="date" id="f-venc-fim" class="h-8 border-gray-300 rounded text-xs"></label>
-            <button id="btn-ano" class="h-8 px-2 border border-gray-300 rounded font-bold hover:bg-gray-50" title="Vencimento de 1º de janeiro até hoje">ESTE ANO</button>
-            <button id="btn-limpar-datas" class="h-8 px-2 border border-gray-300 rounded font-bold hover:bg-gray-50">SEM DATA</button>
-            <label class="flex items-center gap-1">Lançamento <input type="date" id="f-lanc-ini" class="h-8 border-gray-300 rounded text-xs"> até <input type="date" id="f-lanc-fim" class="h-8 border-gray-300 rounded text-xs"></label>
-            <input id="f-cliente" type="search" placeholder="Cliente: parte do nome, CPF/CNPJ ou código" class="h-8 border-gray-300 rounded text-xs w-72">
-            <button id="btn-consultar" class="h-8 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold flex items-center gap-1.5"><i data-feather="search" class="w-3.5 h-3.5"></i> CONSULTAR</button>
-            <div class="flex-1"></div>
-            <button id="btn-excel" class="h-8 px-3 border border-gray-300 rounded font-bold hover:bg-gray-50 flex items-center gap-1.5" disabled><i data-feather="download" class="w-3.5 h-3.5"></i> EXCEL</button>
-            <button id="btn-pdf" class="h-8 px-3 border border-gray-300 rounded font-bold hover:bg-gray-50 flex items-center gap-1.5" disabled><i data-feather="printer" class="w-3.5 h-3.5"></i> PDF</button>
-        </div>
-        <div class="flex flex-wrap items-center gap-3 text-gray-600">
-            <span class="font-bold text-gray-500 uppercase text-[10px]">Regras do Qlik</span>
-            <label class="flex items-center gap-1"><input type="checkbox" id="r-funcionarios" checked> Sem clientes funcionários</label>
-            <label class="flex items-center gap-1"><input type="checkbox" id="r-internos" checked> Sem contas internas</label>
-            <label class="flex items-center gap-1" title="O Qlik só carregava títulos lançados nos últimos 700 dias"><input type="checkbox" id="r-700" checked> Só lançados nos últimos 700 dias</label>
-            <span id="info-excluidos" class="text-[11px] text-gray-500"></span>
+    <div class="bg-white px-4 py-3 border-b border-gray-200 shrink-0 shadow-sm text-xs">
+        <div class="flex flex-col lg:flex-row gap-4">
+            <div class="flex-1 space-y-2">
+                <div class="flex items-center gap-2 flex-wrap"><span class="w-40 font-bold text-gray-500 uppercase text-[10px]">Filiais</span><div id="chips-filiais" class="flex gap-1 flex-wrap"></div></div>
+                <div class="flex items-center gap-2 flex-wrap"><span class="w-40 font-bold text-gray-500 uppercase text-[10px]">Formas de pagamento</span><div id="chips-formas" class="flex gap-1 flex-wrap"></div></div>
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="w-40 font-bold text-gray-500 uppercase text-[10px]">Situação e período</span>
+                    <select id="f-situacao" class="h-8 border-gray-300 rounded text-xs">
+                        <option value="todos">Em aberto (vencidos e a vencer)</option>
+                        <option value="vencido">Em aberto — só vencidos</option>
+                        <option value="a_vencer">Em aberto — só a vencer</option>
+                        <option value="pagos">Pagos (liquidados)</option>
+                    </select>
+                    <select id="f-tipo-data" class="h-8 border-gray-300 rounded text-xs font-semibold">
+                        <option value="vencimento">Data de vencimento</option>
+                        <option value="lancamento">Data de lançamento</option>
+                        <option value="pagamento">Data de pagamento / liquidação</option>
+                    </select>
+                    <input type="date" id="f-data-ini" class="h-8 border-gray-300 rounded text-xs"> <span>até</span> <input type="date" id="f-data-fim" class="h-8 border-gray-300 rounded text-xs">
+                    <button id="btn-mes" class="h-8 px-2 border border-gray-300 rounded font-bold hover:bg-gray-50">ESTE MÊS</button>
+                    <button id="btn-ano" class="h-8 px-2 border border-gray-300 rounded font-bold hover:bg-gray-50" title="De 1º de janeiro até hoje">ESTE ANO</button>
+                    <button id="btn-limpar-datas" class="h-8 px-2 border border-gray-300 rounded font-bold hover:bg-gray-50">SEM DATA</button>
+                </div>
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="w-40 font-bold text-gray-500 uppercase text-[10px]">Cliente</span>
+                    <input id="f-cliente" type="search" placeholder="Parte do nome, CPF/CNPJ ou código" class="h-8 border-gray-300 rounded text-xs w-72">
+                    <button id="btn-consultar" class="h-8 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold flex items-center gap-1.5"><i data-feather="search" class="w-3.5 h-3.5"></i> CONSULTAR</button>
+                    <div class="flex-1"></div>
+                    <select id="f-relatorio" class="h-8 border-gray-300 rounded text-xs font-semibold" title="Formato do Excel e do PDF">
+                        <option value="analitico">Relatório analítico (título a título)</option>
+                        <option value="sintetico">Relatório sintético (só totais)</option>
+                    </select>
+                    <button id="btn-excel" class="h-8 px-3 border border-gray-300 rounded font-bold hover:bg-gray-50 flex items-center gap-1.5" disabled><i data-feather="download" class="w-3.5 h-3.5"></i> EXCEL</button>
+                    <button id="btn-pdf" class="h-8 px-3 border border-gray-300 rounded font-bold hover:bg-gray-50 flex items-center gap-1.5" disabled><i data-feather="printer" class="w-3.5 h-3.5"></i> PDF</button>
+                </div>
+            </div>
+            <aside class="lg:w-80 shrink-0 border border-gray-200 rounded-lg bg-gray-50 p-3 space-y-2 text-gray-700">
+                <div class="flex items-center gap-1.5 font-bold text-gray-600 uppercase text-[10px]"><i data-feather="sliders" class="w-3.5 h-3.5"></i> Regras do Qlik</div>
+                <label class="flex items-start gap-2"><input type="checkbox" id="r-funcionarios" class="mt-0.5" checked><span><b>Sem clientes funcionários</b><br><span class="text-[11px] text-gray-500">cadastro do ERP como Funcionário / Funcionário Mendes</span></span></label>
+                <label class="flex items-start gap-2"><input type="checkbox" id="r-internos" class="mt-0.5" checked><span><b>Sem contas internas</b><br><span class="text-[11px] text-gray-500">7 códigos de cliente das próprias lojas</span></span></label>
+                <label class="flex items-start gap-2" id="lbl-700"><input type="checkbox" id="r-700" class="mt-0.5" checked><span><b>Só lançados nos últimos 700 dias</b><br><span class="text-[11px] text-gray-500">filtro de carga do Qlik (só para em aberto)</span></span></label>
+                <p id="info-excluidos" class="text-[11px] text-gray-500 border-t pt-2 hidden"></p>
+            </aside>
         </div>
     </div>
 
@@ -101,8 +116,8 @@
             <div id="cards-totais" class="grid grid-cols-2 md:grid-cols-5 gap-3"></div>
             <div id="cards-filiais" class="grid md:grid-cols-2 xl:grid-cols-4 gap-3"></div>
             <div class="grid xl:grid-cols-2 gap-4">
-                <div class="bg-white rounded-lg border shadow-sm"><h3 class="text-xs font-bold text-gray-600 uppercase px-4 py-2 border-b">Filial × forma de recebimento</h3><div id="tab-filial-forma" class="text-xs overflow-x-auto"></div></div>
-                <div class="bg-white rounded-lg border shadow-sm"><h3 class="text-xs font-bold text-gray-600 uppercase px-4 py-2 border-b">Em aberto por tempo de atraso</h3><div id="tab-faixas" class="text-xs overflow-x-auto"></div></div>
+                <div class="bg-white rounded-lg border shadow-sm"><h3 class="text-xs font-bold text-gray-600 uppercase px-4 py-2 border-b">Filial × forma de pagamento</h3><div id="tab-filial-forma" class="text-xs overflow-x-auto"></div></div>
+                <div class="bg-white rounded-lg border shadow-sm"><h3 id="titulo-faixas" class="text-xs font-bold text-gray-600 uppercase px-4 py-2 border-b">Em aberto por tempo de atraso</h3><div id="tab-faixas" class="text-xs overflow-x-auto"></div></div>
             </div>
         </section>
 
@@ -147,6 +162,6 @@
     </div>
 
     <script src="assets/global.js?v=67c596aa"></script>
-    <script src="receber.js?v=0874f656"></script>
+    <script src="receber.js?v=680abafd"></script>
 </body>
 </html>
